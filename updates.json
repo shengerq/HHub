@@ -1,0 +1,24 @@
+[
+  {
+    "tag_name": "v0.7.4",
+    "draft": false,
+    "prerelease": false,
+    "body": "HHub 0.7.4 适用于 Windows 11 x64。\n\n插件库分为设备型和功能型。修复托盘唤醒与图标问题，优化切页时的插件生命周期，并更新场景配置关联。",
+    "assets": [
+      {
+        "name": "HHub-0.7.4-Setup-x64.exe",
+        "state": "uploaded",
+        "size": 57452303,
+        "id": 804422131,
+        "digest": "sha256:b4ed55e28bab6c824ab86f67a9e9f76d016ce875fc38672a1727e280a16ef7bc"
+      },
+      {
+        "name": "HHub-Host-win-x64.zip",
+        "state": "uploaded",
+        "size": 77345782,
+        "id": 804423215,
+        "digest": "sha256:97095e2155bca483e85ee181f7c73e4ea5eeb60afea18aa127d3c239897d2368"
+      }
+    ]
+  }
+]
