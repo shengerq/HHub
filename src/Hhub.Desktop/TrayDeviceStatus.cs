@@ -68,7 +68,7 @@ internal static class TrayDeviceStatus
             bool charging = capabilities.Contains(DeviceOverview.BatteryCharging)
                 && values.TryGetValue(DeviceOverview.BatteryCharging, out var state)
                 && state.ValueKind == JsonValueKind.Array && state.GetArrayLength() == 1 && state[0].ValueKind == JsonValueKind.True;
-            battery = $"{number}%" + (charging ? "（充电中）" : "");
+            battery = TrayBattery.FormatReading($"{number}%", charging);
         }
         string variables = capabilities.Contains(DeviceOverview.TrayVariables) && values.TryGetValue(DeviceOverview.TrayVariables, out var raw)
             ? FormatVariables(raw) : "";

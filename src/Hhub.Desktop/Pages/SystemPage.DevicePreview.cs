@@ -116,10 +116,16 @@ internal sealed partial class SystemPage
 
     private void UpdatePreviewBattery(ConnectedPeripheral device)
     {
-        string text = _deviceBattery.TryGetValue(device.Id, out var battery)
-            ? $"{(battery.Charging ? "⚡ " : "")}{battery.Percent}%"
-            : Peripherals.ConnectionLabel(device) == "USB" ? "" : TrayBattery.Read(device.Id).Text ?? "";
-        if (_previewBattery!.Text != text) _previewBattery.Text = text;
+        bool live = _deviceBattery.TryGetValue(device.Id, out var battery);
+        var tray = live || Peripherals.ConnectionLabel(device) == "USB" ? default : TrayBattery.Read(device.Id);
+        bool charging = live ? battery.Charging : tray.Charging;
+        string percent = live ? $"{battery.Percent}%" : tray.Text ?? "";
+        string text = TrayBattery.FormatReading(percent, charging);
+        if (_previewBattery!.Text != text)
+        {
+            _previewBattery.Text = text;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_previewBattery, charging ? $"电量 {percent}，正在充电" : text);
+        }
         _previewBattery.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 

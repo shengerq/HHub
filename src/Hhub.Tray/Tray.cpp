@@ -40,6 +40,8 @@ constexpr DWORD TrayServicesIdle = 16;
 constexpr ULONG_PTR DesktopArguments = 1;
 constexpr ULONG_PTR BatteryProvider = 2;
 constexpr ULONG_PTR ReadDeviceBattery = 4;
+constexpr DWORD ChargingBattery = 204;
+constexpr DWORD MaxChargingBattery = ChargingBattery + 100;
 constexpr ULONG_PTR DeviceStatus = 5;
 constexpr ULONG_PTR GlobalVisibility = 6;
 constexpr ULONG_PTR PluginVisibility = 7;
@@ -426,8 +428,9 @@ void UpdateTooltip()
         }
         return hash;
     }();
+    const bool charging = batteryPercent >= ChargingBattery && batteryPercent <= MaxChargingBattery;
     const bool legacyVisible = showBattery && !hiddenBattery.count(batteryPlugin)
-        && (batteryPercent <= 100 || (batteryPercent >= 102 && batteryPercent <= 202));
+        && (batteryPercent <= 100 || (batteryPercent >= 102 && batteryPercent <= 202) || charging);
     bool legacyMerged = false;
     std::wstring text;
     const auto append = [&text](const std::wstring& name, const std::wstring& battery, const std::wstring& variables) {
@@ -438,6 +441,7 @@ void UpdateTooltip()
         if (!variables.empty()) text += L" · " + variables;
     };
     const auto legacyBattery = [&] {
+        if (charging) return std::to_wstring(batteryPercent - ChargingBattery) + L"% \u26A1\uFE0E";
         return batteryPercent <= 100 ? std::to_wstring(batteryPercent) + L"%"
             : std::to_wstring(batteryPercent - 102) + L"%（上次）";
     };
@@ -447,7 +451,7 @@ void UpdateTooltip()
         auto battery = showBattery && !hiddenBattery.count(key.first) ? status.battery : L"";
         if (legacyVisible && key.first == batteryPlugin && key.second == target) {
             legacyMerged = true;
-            if (battery.empty()) battery = legacyBattery();
+            if (battery.empty() || charging) battery = legacyBattery();
         }
         append(status.name, battery, status.variables);
     }
@@ -724,7 +728,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         }
         if (haveReading) {
             batteryTarget = sample.target;
-            UpdateBatteryTip(sample.value <= (batteryWithTarget ? 203 : 100) ? sample.value : 101);
+            UpdateBatteryTip(sample.value <= (batteryWithTarget ? MaxChargingBattery : 100) ? sample.value : 101);
         }
         return 0;
     }

@@ -5,6 +5,9 @@ namespace Hhub.Desktop;
 
 internal static class TrayBattery
 {
+    private const int ChargingReading = 204;
+
+    internal static string FormatReading(string percent, bool charging) => charging ? percent + " ⚡︎" : percent;
     public static void Register(string program, string id, string name, string? data)
     {
         string payload = string.Join('\n', program, data ?? "", id, name);
@@ -70,7 +73,7 @@ internal static class TrayBattery
         }
     }
 
-    public static (string? Text, bool Disconnected) Read(string target)
+    public static (string? Text, bool Disconnected, bool Charging) Read(string target)
     {
         if (target.Length != 64 || !target.All(Uri.IsHexDigit)) return default;
         nint tray = FindWindow(HostInstallation.TrayWindowClass, null);
@@ -85,9 +88,10 @@ internal static class TrayBattery
             int value = (int)result - 1;
             return value switch
             {
-                >= 0 and <= 100 => ($"{value}%", false),
-                >= 102 and <= 202 => ($"{value - 102}%（上次）", false),
-                203 => (null, true),
+                >= 0 and <= 100 => ($"{value}%", false, false),
+                >= 102 and <= 202 => ($"{value - 102}%（上次）", false, false),
+                203 => (null, true, false),
+                >= ChargingReading and <= ChargingReading + 100 => ($"{value - ChargingReading}%", false, true),
                 _ => default
             };
         }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Hhub.PluginContracts;
@@ -9,6 +10,7 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
 {
     private const string NamedSelector = "device.configuration";
     private const string SaveNamedConfiguration = "device.save-configuration";
+    private static readonly TimeSpan ConfigurationReadGrace = TimeSpan.FromSeconds(2);
     private static readonly (string Selector, string List)[] Selectors =
         [(NamedSelector, "device.configurations"), ("keyboard.profile", "keyboard.profiles"),
          ("mouse.onboard.active", "mouse.onboard.slots")];
@@ -68,6 +70,8 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
                 {
                     var selectors = ReadSelectors(plugin.Definition, values).ToArray();
                     configurations.AddRange(selectors.Select(item => item.Configuration));
+                    if (selectors.Length == 0 && HasDeviceSelector(plugin.Definition))
+                        notice = "未读取到设备配置。唤醒设备后可重试。";
                     var matchingPresets = presets.Where(preset => preset.Values.Count > 0 && preset.Values.All(pair =>
                         values.TryGetValue(pair.Key, out var current) && JsonElement.DeepEquals(current, pair.Value))).Take(2).ToArray();
                     active = matchingPresets is [var matching]
@@ -84,7 +88,8 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
                 notice = "暂时无法读取插件配置。";
             }
         }
-        return new(configurations.ToArray(), CanSaveFromMenu(plugin.Definition), notice, active);
+        bool canCapture = CanSaveFromMenu(plugin.Definition) && (notice is null || SupportsNamedSave(plugin.Definition));
+        return new(configurations.ToArray(), canCapture, notice, active);
     }
 
     public async Task<SceneConfiguration> CaptureAsync(string provider, string target, string name, CancellationToken token)
@@ -207,7 +212,15 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
                 await session.DiscoverAsync(token);
             if (!session.Targets.Any(item => item.Id == target && item.Online && !item.Simulated))
                 throw new InvalidDataException("target.not-available");
+            long started = Stopwatch.GetTimestamp();
             var values = RequireValues(await session.ReadAsync(target, token));
+            // Older plugins may send an empty selector list while their hardware read is still running.
+            while (HasDeviceSelector(plugin.Definition) && !ReadSelectors(plugin.Definition, values).Any()
+                && Stopwatch.GetElapsedTime(started) + TimeSpan.FromMilliseconds(400) < ConfigurationReadGrace)
+            {
+                await Task.Delay(400, token);
+                values = RequireValues(await session.ReadAsync(target, token));
+            }
             token.ThrowIfCancellationRequested();
             await action(session, values);
         }, token);

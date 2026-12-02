@@ -501,12 +501,8 @@ internal sealed partial class SystemPage : Grid, IDesktopPage
                 SetColumn(name, 1);
                 row.Children.Add(name);
                 var status = Title("", "DashboardDetailStyle");
-                var charge = DeviceIcon("\u26A1", 13);
-                charge.FontFamily = new("Segoe UI Symbol");
-                ToolTipService.SetToolTip(charge, "正在充电");
                 var indicators = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
                 indicators.Children.Add(Peripherals.ConnectionIndicator(device));
-                indicators.Children.Add(charge);
                 indicators.Children.Add(status);
                 SetColumn(indicators, 2);
                 row.Children.Add(indicators);
@@ -523,20 +519,20 @@ internal sealed partial class SystemPage : Grid, IDesktopPage
     private void RefreshBattery(ListBoxItem item, Grid row, ConnectedPeripheral device)
     {
         bool live = _deviceBattery.TryGetValue(device.Id, out var reading);
-        bool charging = live && reading.Charging;
-        string text = live ? $"{reading.Percent}%" : Peripherals.ConnectionLabel(device) == "USB"
-            ? "" : TrayBattery.Read(device.Id).Text ?? "";
+        var tray = live || Peripherals.ConnectionLabel(device) == "USB" ? default : TrayBattery.Read(device.Id);
+        bool charging = live ? reading.Charging : tray.Charging;
+        string percent = live ? $"{reading.Percent}%" : tray.Text ?? "";
         if (row.Children[^1] is StackPanel indicators)
         {
-            indicators.Children[1].Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
-            if (indicators.Children[2] is TextBlock status)
+            if (indicators.Children[1] is TextBlock status)
             {
+                string text = TrayBattery.FormatReading(percent, charging);
                 if (status.Text != text) status.Text = text;
                 status.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
         }
         string accessible = $"{device.Name}，{Peripherals.ConnectionLabel(device)}"
-            + (text.Length > 0 ? $"，{text}" : "") + (charging ? "，正在充电" : "");
+            + (percent.Length > 0 ? $"，{percent}" : "") + (charging ? "，正在充电" : "");
         if (AutomationProperties.GetName(item) != accessible) AutomationProperties.SetName(item, accessible);
     }
 

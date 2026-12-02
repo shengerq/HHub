@@ -95,6 +95,7 @@ internal sealed partial class ScenesPage
         SceneConfiguration? applied = null;
         bool busy = false;
         bool canCapture = preview;
+        bool canRetry = false;
 
         void ShowStatus(string? message)
         {
@@ -140,7 +141,7 @@ internal sealed partial class ScenesPage
         {
             buttons.Children.Clear();
             configurationButtons.Clear();
-            if (canCapture || options.Length == 0)
+            if (canCapture || options.Length == 0 && !canRetry)
             {
                 var add = new Button
                 {
@@ -150,6 +151,14 @@ internal sealed partial class ScenesPage
                 AutomationProperties.SetName(add, $"为 {device.Name} 添加配置");
                 add.Click += async (_, _) => await SetConfigurationAsync(null, capture: true);
                 buttons.Children.Add(add);
+            }
+            if (canRetry)
+            {
+                var retry = new Button { Content = "重试", Width = ConfigurationButtonWidth,
+                    VerticalAlignment = VerticalAlignment.Center };
+                AutomationProperties.SetName(retry, $"重新读取 {device.Name} 的配置");
+                retry.Click += async (_, _) => await ReadOptionsAsync();
+                buttons.Children.Add(retry);
             }
             foreach (var option in options) AddChoice(SceneDeviceConfigurations.MenuLabel(option), option);
             if (bindings is not null && (options.Length != 0 || bindings.ContainsKey(target)))
@@ -218,6 +227,12 @@ internal sealed partial class ScenesPage
 
         async Task ReadOptionsAsync()
         {
+            if (busy || token.IsCancellationRequested) return;
+            var previousOptions = options;
+            bool previousCapture = canCapture, previousRetry = canRetry;
+            busy = true;
+            choices.IsEnabled = false;
+            ShowStatus("正在读取设备配置…");
             try
             {
                 var result = await _configurations.ListAsync(provider!, target, token);
@@ -225,15 +240,28 @@ internal sealed partial class ScenesPage
                 options = result.Configurations;
                 applied = result.Active;
                 canCapture = result.CanCapture;
+                canRetry = result.Notice is not null;
                 ShowStatus(result.Notice);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (SceneDeviceConfigurations.IsDeviceError(error))
             {
                 System.Diagnostics.Trace.WriteLine(error);
+                canRetry = true;
                 ShowStatus("暂时无法读取插件配置。");
             }
-            if (!token.IsCancellationRequested) ShowChoices();
+            finally
+            {
+                busy = false;
+                if (!token.IsCancellationRequested)
+                {
+                    choices.IsEnabled = true;
+                    if (buttons.Children.Count == 0 || previousCapture != canCapture || previousRetry != canRetry
+                        || !previousOptions.SequenceEqual(options))
+                        ShowChoices();
+                    else UpdateSelection();
+                }
+            }
         }
 
         if (preview)

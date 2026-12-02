@@ -138,12 +138,15 @@ internal sealed partial class ScenesPage : Grid, IDesktopPage
     private void ShowBattery(string id, TextBlock label)
     {
         bool hasReading = _battery.TryGetValue(id, out var battery);
-        string text = hasReading ? $"{(battery.Charging ? "⚡ " : "")}{battery.Percent}%" : TrayBattery.Read(id).Text ?? "";
+        var tray = hasReading ? default : TrayBattery.Read(id);
+        bool charging = hasReading ? battery.Charging : tray.Charging;
+        string percent = hasReading ? $"{battery.Percent}%" : tray.Text ?? "";
+        string text = TrayBattery.FormatReading(percent, charging);
         if (label.Text == text) return;
         label.Text = text;
         label.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(label, text.Length == 0 ? "" : $"电量 {text.TrimStart('⚡', ' ')}"
-            + (hasReading && battery.Charging ? "，正在充电" : ""));
+        AutomationProperties.SetName(label, text.Length == 0 ? "" : $"电量 {percent}"
+            + (charging ? "，正在充电" : ""));
     }
 
     private void ShowOverview()

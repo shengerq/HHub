@@ -82,7 +82,8 @@ int RunBattery(int argc, const wchar_t* const* argv)
     SetCurrentProcessExplicitAppUserModelID(L"Hhub");
     const auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) return 1;
-    const auto symbol = GetProcAddress(module, "HhubRunTrayBattery");
+    auto symbol = GetProcAddress(module, "HhubRunTrayBatteryV2");
+    if (!symbol) symbol = GetProcAddress(module, "HhubRunTrayBattery");
     using Entry = int (WINAPI *)(DWORD, HANDLE, PCWSTR);
     Entry entry{};
     static_assert(sizeof(entry) == sizeof(symbol));
