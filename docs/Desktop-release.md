@@ -14,13 +14,15 @@
 
 ## GitHub Releases
 
-主体读取公开仓库 `shengerq/HHub` 的 `updates.json`。稳定渠道接受 `vA.B.C`，预览渠道也接受 `vA.B.C-preview.N`。更新版本必须高于当前版本。同一版本优先提供 Windows x64 安装程序。
+主体读取公开仓库 `shengerq/HHub` 的 `updates.json`。稳定渠道接受 `vA.B.C`，预览渠道也接受 `vA.B.C-preview.N`。更新版本必须高于当前版本，同一版本优先提供 Windows x64 安装程序。
 
-使用 `tools/Build-DesktopInstaller.ps1` 构建安装程序及 ZIP。安装器编译需要 Inno Setup 6.6 或更新版本。发布版本标签应指向源码提交。先创建草稿并上传产物，对照本地 SHA-256 验证 GitHub 上传结果。公开发布后，将已发布版本和安装资源信息写入 `updates.json`。
+HHub 1.0.0 的安装包由 [Build-HhubSetup.ps1](../tools/Build-HhubSetup.ps1) 生成。该脚本使用 Inno Setup 6，从 `-PayloadDirectory` 读取准备好的主体目录，从 `-StarterPackagesDirectory` 读取 `hhub.system-monitor.hhub`、`hhub.device-discovery.hhub` 和 `hhub.phone-remote.hhub`。准备主体时使用 [Build-RebuiltHost.ps1](../tools/Build-RebuiltHost.ps1) 的 `-Package -UnifiedRelease` 模式，并指定 `-RuntimeDirectory`。安装版可离线导入已勾选的独立签名插件，便携版通过插件库安装。手机远控默认关闭。
 
-自动检查在打开桌面后执行一次。发现更新时主窗口提示，用户可点「查看更新日志」进入「设置 → 关于」。当前版本可直接查看随附日志并预览同一提示。用户点击下载后，应用校验文件大小及 SHA-256，再保存到指定目录。
+发布前固定源码提交、工具版本和包校验值，签名后将安装包、便携版、SHA-256 校验文件及构建记录上传到草稿。对上传版本运行干净安装和覆盖升级验收，检查已有设置、插件和场景是否保留。公开发行后再用真实资产信息更新 `updates.json`。 [1.0.0 发行资产](https://github.com/shengerq/HHub/releases/tag/v1.0.0) · [安装验收](https://github.com/shengerq/HHub/actions/runs/46864607492)
 
-桌面预览会在用户的插件库源中首次加入 HHub-Plugins 的 `catalog.json`。已有库源照常保留，用户可以在「设置 → 插件 → 库源」移除该目录。目录和包的访问由插件库的发布方负责。
+桌面打开时会检查更新。通过更新弹窗确认安装后，HHub 下载并校验大小和 SHA-256，再启动安装程序。如果安装程序无法启动，可从下载目录手动打开。当更新索引仅提供便携版时，HHub 会保存 ZIP。
+
+主体默认提供[设备型插件库](https://github.com/shengerq/HHub-Device-Plugins)和[功能型插件库](https://github.com/shengerq/HHub-Function-Plugins)。两个库各自维护 `catalog.json`。已有库源照常保留，可在「设置 → 插件 → 库源」管理。
 
 ## 启动与后台验收
 

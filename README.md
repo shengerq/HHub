@@ -44,7 +44,7 @@ HHub 是面向 **Windows 11 x64** 的外设和桌面设置工具。在一个窗�
 
 Windows 能识别的设备可以出现在外设清单中。要修改设备专属参数，请安装对应型号的插件。截图中的键盘与扬声器用于展示识别结果。
 
-插件成品位于各仓库的 Releases，源码位于 `source/`。开发者可以查看 [插件 SDK 文档](sdk/v1/README.md)。
+插件成品位于各仓库的 Releases，源码位于 `source/`。开发者可以查看 [HHub 软件开发流程](docs/HHub软件开发流程.md) 和 [插件 SDK 文档](sdk/v1/README.md)。
 
 ## 反馈
 
