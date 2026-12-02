@@ -43,8 +43,10 @@ jobs:
             $process = Start-Process -FilePath $setup -ArgumentList $setupArgs -WindowStyle Hidden -PassThru
             if (!$process.WaitForExit(120000)) { throw "Installer timed out: $version" }
             if ($process.ExitCode -ne 0) { throw "Installer failed: $version ($($process.ExitCode))" }
-            if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $version -or (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $version) {
-              throw "Installed version mismatch: $version"
+            $productVersion = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+            $registeredVersion = (Get-ItemProperty -LiteralPath $key).DisplayVersion
+            if (($productVersion -split '\+', 2)[0] -ne $version -or $registeredVersion -ne $version) {
+              throw "Expected $version but installed executable is $productVersion and Windows lists $registeredVersion"
             }
             "PASS install $version"
           }
