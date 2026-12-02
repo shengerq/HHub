@@ -1,5 +1,27 @@
 [
   {
+    "tag_name": "v0.8.0",
+    "draft": false,
+    "prerelease": false,
+    "body": "适用于 Windows 11 x64。插件和个人设置会在升级时保留。\n\n- 修复插件升级后，旧安装包的启动或防病毒扫描报告仍显示在当前版本下的问题。\n- 从资源管理器双击 .hhub 文件可打开 HHub，校验插件包后显示安装确认。\n- 托盘和鼠标电量助手使用同一原生入口，托盘协调服务按需运行。\n- 优化系统监测首次读数、设备预览和场景配置。\n\n安装包使用 HHub Local Release 自签名证书。下载文件的 SHA-256 见 SHA256SUMS.txt。",
+    "assets": [
+      {
+        "name": "HHub-0.8.0-Setup-x64.exe",
+        "state": "uploaded",
+        "size": 57075224,
+        "id": 820170316,
+        "digest": "sha256:571382c88c9c352598496d8ea36cb09330b5fc8cbf5aeff88559f8d48fed7b5e"
+      },
+      {
+        "name": "HHub-Host-win-x64.zip",
+        "state": "uploaded",
+        "size": 76963611,
+        "id": 820176729,
+        "digest": "sha256:88b6ff588ae59fbe650fcab0d7dc00c632770356b9f48101e08c59858069c146"
+      }
+    ]
+  },
+  {
     "tag_name": "v0.7.4",
     "draft": false,
     "prerelease": false,

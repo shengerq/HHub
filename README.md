@@ -2,13 +2,13 @@
 
 HHub 是面向 **Windows 11 x64** 的外设和桌面设置工具。在一个窗口里查看系统状态、识别已连接的外设，以及为游戏、音乐和日常使用切换设备配置。
 
-当前版本为 **0.7.4**，使用 .NET 11 和 WinUI 3。主体与插件独立发布，设备的可调项目由对应型号的插件提供。
+当前版本为 **0.8.0**，使用 .NET 11 和 WinUI 3。主体与插件独立发布，设备的可调项目由对应型号的插件提供。
 
 ## 下载与安装
 
-- [Windows x64 安装包](https://github.com/shengerq/HHub/releases/download/v0.7.4/HHub-0.7.4-Setup-x64.exe)
-- [Windows x64 便携版](https://github.com/shengerq/HHub/releases/download/v0.7.4/HHub-Host-win-x64.zip)
-- [版本记录与校验信息](https://github.com/shengerq/HHub/releases/tag/v0.7.4)
+- [Windows x64 安装包](https://github.com/shengerq/HHub/releases/download/v0.8.0/HHub-0.8.0-Setup-x64.exe)
+- [Windows x64 便携版](https://github.com/shengerq/HHub/releases/download/v0.8.0/HHub-Host-win-x64.zip)
+- [版本记录与校验信息](https://github.com/shengerq/HHub/releases/tag/v0.8.0)
 
 1. 运行安装包，或解压便携版后启动 `Hhub.exe`。
 2. 在「插件 → 库」安装所需插件。也可在「插件 → 管理」导入已签名的 `.hhub` 包。
