@@ -1,0 +1,84 @@
+name: Verify HHub 0.7.4 to 0.8.0
+on:
+  push:
+    branches: ['release-qa/0.8.0']
+permissions:
+  contents: write
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Upgrade using the exact signed release candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qa = Join-Path $env:RUNNER_TEMP 'hhub-upgrade'
+          New-Item $qa -ItemType Directory | Out-Null
+          $baseline = Join-Path $qa 'HHub-0.7.4-Setup-x64.exe'
+          Invoke-WebRequest 'https://github.com/shengerq/HHub/releases/download/v0.7.4/HHub-0.7.4-Setup-x64.exe' -OutFile $baseline -TimeoutSec 80
+          gh release download v0.8.0 --repo shengerq/HHub --pattern HHub-0.8.0-Setup-x64.exe --pattern qa-profile.zip --dir $qa
+          if ($LASTEXITCODE) { throw 'Could not download the draft release candidate' }
+          $new = Join-Path $qa 'HHub-0.8.0-Setup-x64.exe'
+          $fixture = Join-Path $qa 'qa-profile.zip'
+          $expected = @{
+            $baseline = 'b4ed55e28bab6c824ab86f67a9e9f76d016ce875fc38672a1727e280a16ef7bc'
+            $new = '571382c88c9c352598496d8ea36cb09330b5fc8cbf5aeff88559f8d48fed7b5e'
+            $fixture = '92e200fcdacbc494bedd90b38d7a1e9bd318c010f8476c9e44c46160c0092d02'
+          }
+          foreach ($artifact in $expected.Keys) {
+            if ((Get-FileHash -LiteralPath $artifact).Hash -ne $expected[$artifact]) { throw "Unexpected hash: $artifact" }
+          }
+
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/HHub/Hhub.exe'
+          $profile = Join-Path $env:LOCALAPPDATA 'Hhub-Rebuild'
+          $key = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/{7A154C79-D4F2-4F6F-A991-A1575EE2CDD8}_is1'
+          if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $key)) { throw 'Runner is not clean' }
+
+          function Install-Version([string]$setup, [string]$version) {
+            $log = Join-Path $qa "$version-install.log"
+            $setupArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=""',('/LOG="'+$log+'"'))
+            $process = Start-Process -FilePath $setup -ArgumentList $setupArgs -WindowStyle Hidden -PassThru
+            if (!$process.WaitForExit(120000)) { throw "Installer timed out: $version" }
+            if ($process.ExitCode -ne 0) { throw "Installer failed: $version ($($process.ExitCode))" }
+            if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $version -or (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $version) {
+              throw "Installed version mismatch: $version"
+            }
+            "PASS install $version"
+          }
+
+          Install-Version $baseline '0.7.4'
+          Expand-Archive -LiteralPath $fixture -DestinationPath $profile -Force
+          $receipt = Join-Path $profile 'installed-plugins/plugins/hhub.windows-settings/current.json'
+          $plugin = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+          if ($plugin.version -ne '1.0.6') { throw 'Expected a signed Windows Settings plugin fixture' }
+          $files = @(
+            (Join-Path $profile 'preferences.json')
+            (Join-Path $profile 'scenes.json')
+            $receipt
+            (Join-Path (Split-Path -Parent $receipt) "$($plugin.hash)/certification.p7s")
+          )
+          $oldTray = Start-Process -FilePath $app -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+          Start-Sleep -Seconds 4
+          if ($oldTray.HasExited) { throw "0.7.4 tray failed to start ($($oldTray.ExitCode))" }
+          $saved = @($files | Get-FileHash)
+          Install-Version $new '0.8.0'
+          if (!$oldTray.WaitForExit(15000)) { throw 'The old running tray survived the upgrade' }
+          foreach ($file in $saved) {
+            if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) { throw "Changed during the upgrade: $($file.Path)" }
+          }
+          $assoc = (Get-Item -LiteralPath 'HKCU:/Software/Classes/HHub.PluginPackage/shell/open/command').GetValue('')
+          if ($assoc -ne ('"'+$app+'" --open-plugin "%1"')) { throw "Invalid .hhub shell command: $assoc" }
+          'PASS old tray shutdown, settings, scenes, installed plugin and .hhub association'
+          $newTray = Start-Process -FilePath $app -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+          Start-Sleep -Seconds 4
+          if ($newTray.HasExited) { throw "0.8.0 tray failed to start ($($newTray.ExitCode))" }
+          'PASS 0.8.0 tray starts after the upgrade'
+      - name: Save installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hhub-upgrade-074-to-080
+          path: ${{ runner.temp }}/hhub-upgrade/*-install.log
