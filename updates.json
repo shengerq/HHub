@@ -1,5 +1,27 @@
 [
   {
+    "tag_name": "v1.0.0",
+    "draft": false,
+    "prerelease": false,
+    "body": "HHub 1.0.0 适用于 Windows 11 x64。\n\n- 安装版默认离线安装已签名的系统监测 0.1.8、外设发现 0.1.5 和手机远控 1.0.8。安装选项中可取消勾选。\n- 手机远控默认关闭。在同一局域网内启用后，手机扫码、电脑批准，即可查看监测和外设、切换场景及调整支持的设备设置。\n- 系统监测的基础读数可在普通权限下使用。需要管理员权限的硬件传感器使用独立授权入口。\n- 在更新弹窗确认后，HHub 会下载、校验并启动该版本的安装程序。便携版可从插件库安装功能插件。\n\n安装包使用 HHub Local Release 自签名证书。发行资产包含 SHA-256 校验文件。",
+    "assets": [
+      {
+        "name": "HHub-1.0.0-Setup-x64.exe",
+        "state": "uploaded",
+        "size": 77025896,
+        "id": 821721292,
+        "digest": "sha256:34938881a0770260a687cbc180971cc7e73e48661aa386f4a0c11044636ef13f"
+      },
+      {
+        "name": "HHub-Host-win-x64.zip",
+        "state": "uploaded",
+        "size": 76967751,
+        "id": 821721211,
+        "digest": "sha256:cdb82f7a7116668388c05c2d6d05840b1d9ea95d55c68aaaf3f1ed11f7d2f74e"
+      }
+    ]
+  },
+  {
     "tag_name": "v0.8.0",
     "draft": false,
     "prerelease": false,
