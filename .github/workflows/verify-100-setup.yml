@@ -1,0 +1,90 @@
+name: Verify the HHub 1.0 installer
+on:
+  push:
+    branches: ['release-qa/1.0.0']
+permissions:
+  contents: write
+jobs:
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [clean, upgrade]
+    steps:
+      - name: Install the official candidate and validate starter packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_MODE: ${{ matrix.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qa = Join-Path $env:RUNNER_TEMP 'hhub-100-setup'
+          New-Item $qa -ItemType Directory | Out-Null
+          $patterns=@('--pattern','HHub-1.0.0-Setup-x64.exe')
+          if($env:QA_MODE -eq 'upgrade'){$patterns+=@('--pattern','qa-profile.zip')}
+          gh release download v1.0.0 --repo shengerq/HHub --dir $qa @patterns
+          if ($LASTEXITCODE) { throw 'Could not download the draft release candidate' }
+          function Verify-Art([string]$path,[string]$sha) {
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $sha) { throw "Artifact hash mismatch: $path" }
+          }
+          $new = Join-Path $qa 'HHub-1.0.0-Setup-x64.exe'
+          Verify-Art $new '34938881a0770260a687cbc180971cc7e73e48661aa386f4a0c11044636ef13f'
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/HHub/Hhub.exe'
+          $profile = Join-Path $env:LOCALAPPDATA 'Hhub-Rebuild'
+          $key = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/{7A154C79-D4F2-4F6F-A991-A1575EE2CDD8}_is1'
+          if ((Test-Path $app) -or (Test-Path $profile) -or (Test-Path $key)) { throw 'Runner is not clean' }
+
+          function Install-Version([string]$setup, [string]$version) {
+            $log = Join-Path $qa "$version-install.log"
+            $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=""',('/LOG="'+$log+'"'))
+            $proc = Start-Process -FilePath $setup -ArgumentList $arguments -WindowStyle Hidden -PassThru
+            if (!$proc.WaitForExit(120000)) { throw "Installer timed out: $version" }
+            if ($proc.ExitCode -ne 0) { throw "Installer failed: $version ($($proc.ExitCode))" }
+            $product=(Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+            if (($product -split '\+',2)[0] -ne $version -or (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $version) { throw "Installed version mismatch: $version" }
+            "PASS install $version"
+          }
+
+          $oldTray=$null
+          $saved=@()
+          if($env:QA_MODE -eq 'upgrade'){
+            $baseline=Join-Path $qa 'HHub-0.8.0-Setup-x64.exe'
+            Invoke-WebRequest 'https://github.com/shengerq/HHub/releases/download/v0.8.0/HHub-0.8.0-Setup-x64.exe' -OutFile $baseline -TimeoutSec 75
+            Verify-Art $baseline '571382c88c9c352598496d8ea36cb09330b5fc8cbf5aeff88559f8d48fed7b5e'
+            $fixture=Join-Path $qa 'qa-profile.zip'
+            Verify-Art $fixture '92e200fcdacbc494bedd90b38d7a1e9bd318c010f8476c9e44c46160c0092d02'
+            Install-Version $baseline '0.8.0'
+            Expand-Archive -LiteralPath $fixture -DestinationPath $profile -Force
+            $retained=@((Join-Path $profile 'preferences.json'),(Join-Path $profile 'scenes.json'),
+                (Join-Path $profile 'installed-plugins/plugins/hhub.windows-settings/current.json'))
+            $oldTray=Start-Process -FilePath $app -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+            Start-Sleep -Seconds 4
+            if($oldTray.HasExited){throw '0.8.0 tray did not start'}
+            $saved=@($retained|Get-FileHash)
+          }
+          Install-Version $new '1.0.0'
+          if($oldTray -and !$oldTray.WaitForExit(15000)){throw 'Old tray remained running after upgrade'}
+          foreach($file in $saved){Verify-Art $file.Path $file.Hash}
+          $expected=[ordered]@{'hhub.system-monitor'='0.1.8';'hhub.device-discovery'='0.1.5';'hhub.phone-remote'='1.0.8'}
+          $store=Join-Path $profile 'installed-plugins'
+          foreach($id in $expected.Keys){
+            $receipt=Get-Content -LiteralPath (Join-Path $store "plugins/$id/current.json") -Raw|ConvertFrom-Json
+            if($receipt.version -ne $expected[$id]){throw "Starter plugin version mismatch: $id"}
+            if(!(Test-Path -LiteralPath (Join-Path $store "plugins/$id/$($receipt.hash)/certification.p7s"))){throw "No certification for $id"}
+          }
+          if((Get-Content (Join-Path $qa '1.0.0-install.log') -Raw) -match 'Starter plug-ins could not all be installed'){throw 'Starter import reported a failure'}
+          $assoc=(Get-Item -LiteralPath 'HKCU:/Software/Classes/HHub.PluginPackage/shell/open/command').GetValue('')
+          if($assoc -ne ('"'+$app+'" --open-plugin "%1"')){throw 'Plugin file association is incorrect'}
+          'PASS three signed starter plugins, existing data and file association'
+          $tray=Start-Process -FilePath $app -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+          Start-Sleep -Seconds 4
+          if($tray.HasExited){throw '1.0.0 tray did not stay running'}
+          'PASS 1.0.0 tray starts'
+      - name: Save installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-logs-${{ matrix.mode }}
+          path: ${{ runner.temp }}/hhub-100-setup/*-install.log
