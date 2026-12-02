@@ -1,4 +1,4 @@
-﻿#ifndef PayloadDir
+#ifndef PayloadDir
   #error PayloadDir must point to the HHub 0.7.4 host package.
 #endif
 #ifndef InstallerOutputDir
@@ -7,6 +7,7 @@
 #ifndef HhubVersion
   #define HhubVersion "0.7.4"
 #endif
+#define PluginPackageProgId "HHub.PluginPackage"
 #ifndef ArtworkDir
   #define ArtworkDir "..\artifacts\installer-artwork"
 #endif
@@ -66,6 +67,7 @@ Compression=lzma2/max
 SolidCompression=no
 CloseApplications=no
 RestartApplications=no
+ChangesAssociations=yes
 SetupMutex={#SetupMutexName}
 
 [Languages]
@@ -89,8 +91,19 @@ Source: "{#ArtworkDir}\dark-*.bmp"; Flags: dontcopy
 ; 快捷方式改由 [Code] 在安装完成后创建：可先清理旧链接、失败重试，
 ; 且失败时只记录日志，不再弹出 IPersistFile::Save 错误框。
 
+[InstallDelete]
+Type: files; Name: "{app}\Hhub.Tray.Native.dll"
+
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Hhub.Rebuild"; ValueData: """{app}\Hhub.exe"" --startup --startup-delay 0 --tray --startup-profile"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Classes\.hhub"; ValueType: string; ValueData: "{#PluginPackageProgId}"; Check: CanSetPluginPackageDefault
+Root: HKCU; Subkey: "Software\Classes\.hhub\OpenWithProgids"; ValueType: string; ValueName: "{#PluginPackageProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}"; ValueType: string; ValueData: "H HUB 插件包"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "H HUB 插件包"
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}\DefaultIcon"; ValueType: string; ValueData: """{app}\Hhub.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}\shell"; ValueType: string; ValueData: "open"
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}\shell\open"; ValueType: string; ValueData: "用 H HUB 打开"
+Root: HKCU; Subkey: "Software\Classes\{#PluginPackageProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\Hhub.exe"" --open-plugin ""%1"""
 
 [UninstallDelete]
 Type: files; Name: "{app}\hhub-installed.marker"
@@ -115,6 +128,7 @@ var
   MonitorLabel, DiscoveryLabel, DriverLabel: TNewStaticText;
   DesktopLabel, StartMenuLabel, AutoStartLabel: TNewStaticText;
   PathEdit: TNewEdit;
+  PreparingCancel: TNewButton;
   PhaseLabel, PercentLabel: TNewStaticText;
   OptionsExpanded: Boolean;
   WantMonitor, WantDiscovery, WantDriver: Boolean;
@@ -606,6 +620,12 @@ begin
   CloseImage.SetBounds(ScaleX(760), ScaleY(14), ScaleX(28), ScaleY(28));
   LoadButtonPicture(CloseImage, Pic('close.bmp'));
 
+  PreparingCancel := TNewButton.Create(WizardForm);
+  PreparingCancel.Parent := WizardForm.PreparingPage;
+  PreparingCancel.Caption := '取消';
+  PreparingCancel.OnClick := @CloseClicked;
+  PreparingCancel.Visible := False;
+
   PathEdit := TNewEdit.Create(WizardForm);
   PathEdit.Parent := WizardForm.WelcomePage;
   PathEdit.Font.Name := 'Microsoft YaHei UI';
@@ -706,12 +726,31 @@ begin
   Log('CurPageChanged: ' + IntToStr(CurPageID));
   WizardForm.CancelButton.Visible := False;
   { 安装过程中隐藏叉号，避免强制中断产生半安装状态 }
-  CloseImage.Visible := (CurPageID = wpWelcome) or (CurPageID = wpFinished);
+  CloseImage.Visible := (CurPageID = wpWelcome) or (CurPageID = wpPreparing) or (CurPageID = wpFinished);
   if CurPageID = wpWelcome then
   begin
     ApplyWindowChrome;
     SizeWindow(CompactHeight);
     LayoutWelcome;
+  end
+  else if CurPageID = wpPreparing then
+  begin
+    SizeWindow(CompactHeight);
+    WizardForm.PreparingPage.Color := AreaColor;
+    WizardForm.PreparingLabel.Font.Name := 'Microsoft YaHei UI';
+    WizardForm.PreparingLabel.Font.Size := 12;
+    WizardForm.PreparingLabel.Font.Color := TextColor;
+    WizardForm.PreparingLabel.Color := AreaColor;
+    WizardForm.PreparingLabel.AutoSize := False;
+    WizardForm.PreparingLabel.WordWrap := True;
+    WizardForm.PreparingLabel.SetBounds(ScaleX(36), ScaleY(70), ScaleX(700), ScaleY(180));
+    WizardForm.PreparingErrorBitmapImage.SetBounds(ScaleX(36), ScaleY(30), ScaleX(32), ScaleY(32));
+    WizardForm.PreparingMemo.Color := AreaColor;
+    WizardForm.PreparingMemo.Font.Color := TextColor;
+    PreparingCancel.SetBounds(ScaleX(650), ScaleY(444), ScaleX(108), ScaleY(32));
+    PreparingCancel.Visible := WizardForm.PreparingErrorBitmapImage.Visible;
+    PreparingCancel.BringToFront;
+    CloseImage.BringToFront;
   end
   else if CurPageID = wpInstalling then
   begin
@@ -804,31 +843,49 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Components: String;
+  Components, ComponentsPath: String;
 begin
   if CurStep = ssPostInstall then
   begin
     { 静默安装不执行 InitializeWizard，按任务默认值补上快捷方式选项 }
     if WizardSilent then
     begin
-      WantDesktop := True;
-      WantStartMenu := True;
+      WantDesktop := WizardIsTaskSelected('desktopicon');
+      WantStartMenu := WizardIsTaskSelected('startmenuicon');
     end;
     if not SaveStringToFile(ExpandConstant('{app}\hhub-installed.marker'), 'HHub', False) then
       RaiseException('无法写入安装标记。请检查安装目录权限。');
-    Components := '';
-    if WantMonitor then Components := Components + 'monitor=1' + #13#10;
-    if WantDiscovery then Components := Components + 'discovery=1' + #13#10;
-    if WantDriver then Components := Components + 'driver=1' + #13#10;
-    SaveStringToFile(ExpandConstant('{app}\hhub-components.txt'), Components, False);
+    ComponentsPath := ExpandConstant('{app}\hhub-components.txt');
+    if (not WizardSilent) or (not FileExists(ComponentsPath)) then
+    begin
+      Components := '';
+      if WantMonitor then Components := Components + 'monitor=1' + #13#10;
+      if WantDiscovery then Components := Components + 'discovery=1' + #13#10;
+      if WantDriver then Components := Components + 'driver=1' + #13#10;
+      SaveStringToFile(ComponentsPath, Components, False);
+    end;
     CreateShortcuts;
   end;
 end;
 
+function CanSetPluginPackageDefault: Boolean;
+var
+  ProgId: String;
+begin
+  Result := not RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.hhub\UserChoice', 'ProgId')
+    and (not RegQueryStringValue(HKCR, '.hhub', '', ProgId) or (ProgId = ''));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ErrorText: String;
+  ErrorText, ProgId: String;
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if RegQueryStringValue(HKCU, 'Software\Classes\.hhub', '', ProgId)
+      and (CompareText(ProgId, '{#PluginPackageProgId}') = 0) then
+      RegDeleteValue(HKCU, 'Software\Classes\.hhub', '');
+  end;
   if CurUninstallStep <> usAppMutexCheck then Exit;
   ErrorText := PrepareHhubShutdown(GetHhubMutex, ExpandConstant('{app}\Hhub.exe'));
   if ErrorText <> '' then RaiseException(ErrorText);
@@ -838,4 +895,3 @@ procedure DeinitializeSetup;
 begin
   StopSlides;
 end;
-

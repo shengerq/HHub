@@ -88,7 +88,8 @@ public sealed partial class PluginStore
     }
 
     public Task<InstalledPackage> InstallAsync(string source, Func<InstalledPackage, Task>? verifyUpdate = null,
-        string? expectedArchiveHash = null) => InstallTransactionAsync(source, verifyUpdate, expectedArchiveHash);
+        string? expectedArchiveHash = null, bool reuseIdenticalPackage = false) =>
+        InstallTransactionAsync(source, verifyUpdate, expectedArchiveHash, reuseIdenticalPackage);
 
     public InstalledPackage VerifyInstalled(InstalledPackage plugin)
     {

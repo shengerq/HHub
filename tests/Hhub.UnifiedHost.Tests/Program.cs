@@ -105,6 +105,10 @@ try
             await session.ReadAsync();
             await RejectBusyAsync(() => store.UninstallAsync(id, false), "running plugin cannot be uninstalled");
             await RejectBusyAsync(() => store.InstallAsync(package), "running plugin cannot be replaced");
+            var otherStore = new PluginStore(store.Root, new CertificationPolicy([signer]));
+            var reused = await otherStore.InstallAsync(package, reuseIdenticalPackage: true);
+            Check(reused.PackageHash == installed.PackageHash && session.IsRunning,
+                "another host can register the identical package without interrupting an active worker");
             Check(session.Values["sample.value"].GetInt32() == 800, kind + " plugin completes handshake and full read through same SDK");
             await session.SetAsync("sample.value", JsonSerializer.SerializeToElement(1200));
             Check(session.Revision == 1 && session.Values["sample.value"].GetInt32() == 1200, "write is read back with a new revision");
@@ -121,6 +125,14 @@ try
             var writes = await Task.WhenAll(firstWrite, secondWrite);
             Check(writes[0].Revision == 3 && writes[1].Revision == 4 && session.Values["sample.value"].GetInt32() == 1100,
                 "concurrent consumers obtain the current revision inside the RPC gate");
+            try
+            {
+                await session.SetAtRevisionAsync("sample.value", JsonSerializer.SerializeToElement(1000), "fixture.1", writes[0].Revision);
+                throw new InvalidOperationException("A write with a stale revision should fail.");
+            }
+            catch (PluginRejectedException error) when (error.Message == "transaction.revision-conflict") { }
+            Check(session.IsRunning && session.Values["sample.value"].GetInt32() == 1100,
+                "a stale external write leaves the confirmed state and session intact");
             if (kind == "function")
             {
                 await session.SetAsync("sample.running", JsonSerializer.SerializeToElement(true));

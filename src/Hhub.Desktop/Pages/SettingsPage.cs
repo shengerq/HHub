@@ -7,7 +7,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace Hhub.Desktop.Pages;
 
@@ -23,11 +25,15 @@ internal interface ISettingsHost
     void OpenPluginDirectory();
 }
 
-internal sealed class SettingsPage : StackPanel
+internal sealed class SettingsPage : StackPanel, IDesktopPage
 {
     private const string SponsorUrl = "https://afdian.com/a/Hhub123?utm_source=copylink&utm_medium=link";
-    private const double ChoiceWidth = 150;
-    private readonly StackPanel _content = new() { Spacing = PageLayout.SettingsRowGap, HorizontalAlignment = HorizontalAlignment.Stretch };
+    // The WinUI ComboBox adds four units on every side to its automation bounds.
+    internal const double RefreshRateChoiceWidth = 130;
+    internal const double SettingsControlSlotHeight = 40;
+    private const double DefaultSettingsCardHeight = 58;
+    internal const double SettingsCardGap = 2;
+    private readonly StackPanel _content = new() { Spacing = SettingsCardGap, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ToggleButton _system = PageLayout.SecondaryTab("常规");
     private readonly ToggleButton _plugins = PageLayout.SecondaryTab("插件");
     private readonly ToggleButton _scenes = PageLayout.SecondaryTab("场景");
@@ -40,15 +46,16 @@ internal sealed class SettingsPage : StackPanel
     private readonly HostUpdates _hostUpdates;
     private readonly PluginLab? _pluginLab;
     private Action? _refreshUpdate;
-    private readonly Action _previewUpdateNotice;
 
-    public SettingsPage(ElementTheme current, ISettingsHost host, HostUpdates hostUpdates, PluginLab? pluginLab, Action previewUpdateNotice, bool showUpdates = false)
+    public int SelectedTab => Math.Max(0, _selected);
+
+    public SettingsPage(ElementTheme current, ISettingsHost host, HostUpdates hostUpdates, PluginLab? pluginLab,
+        bool showUpdates = false, int initialTab = 0)
     {
         _theme = current;
         _host = host;
         _hostUpdates = hostUpdates;
         _pluginLab = pluginLab;
-        _previewUpdateNotice = previewUpdateNotice;
         _tabs = [_system, _plugins, _scenes, _about];
         try { _preferences = PluginPreferences.Load(); }
         catch (Exception error) when (IsSettingsError(error)) { _preferences = new UserPreferences(); }
@@ -74,7 +81,7 @@ internal sealed class SettingsPage : StackPanel
         Children.Add(new ScrollViewer { Content = categories, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
         Children.Add(_content);
-        ShowTab(showUpdates ? 3 : 0);
+        ShowTab(showUpdates ? 3 : Math.Clamp(initialTab, 0, _tabs.Length - 1));
     }
 
     private Button SponsorButton()
@@ -104,8 +111,8 @@ internal sealed class SettingsPage : StackPanel
         if (width > 0)
         {
             double inset = PageLayout.WideInset(width);
-            Margin = new Thickness(inset, 0, inset, PageLayout.Inset.Bottom);
-            Width = Math.Max(0, width - 2 * inset);
+            Margin = PageLayout.ContentInset(inset);
+            Width = Math.Max(0, width - Margin.Left - Margin.Right);
         }
     }
 
@@ -250,7 +257,6 @@ internal sealed class SettingsPage : StackPanel
             if (Save(_preferences with { TrayBattery = enabled }, batteryError)) TrayBattery.SetGlobalVisibility(enabled);
         }), batteryError));
 
-        _content.Children.Add(PageLayout.SectionHeading("外观"));
         AddAppearanceSettings();
     }
 
@@ -328,16 +334,12 @@ internal sealed class SettingsPage : StackPanel
         {
             if (restoringMode || mode.SelectedIndex < 0) return;
             if (Save(_preferences with { DefaultPluginMode = mode.SelectedIndex == 0 ? "onDemand" : "disabled" }, error))
-            {
-                PluginActivation.SyncDefaults(_preferences);
                 return;
-            }
             restoringMode = true;
             mode.SelectedIndex = PluginPolicies.UnifiedMode(_preferences.DefaultPluginMode) == "disabled" ? 1 : 0;
             restoringMode = false;
         };
         _content.Children.Add(Row("默认启动方式", mode, error));
-        _content.Children.Add(PageLayout.SectionHeading("插件防病毒"));
         var reports = PageLayout.AccentButton("打开");
         var reportError = ErrorText();
         reports.Click += (_, _) =>
@@ -348,22 +350,24 @@ internal sealed class SettingsPage : StackPanel
         };
         _content.Children.Add(Row("本地扫描报告", reports, reportError));
 
-        _content.Children.Add(PageLayout.SectionHeading("库源"));
-        var urls = new StackPanel { Spacing = PageLayout.SettingsRowGap, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var urls = new StackPanel { Spacing = SettingsCardGap, HorizontalAlignment = HorizontalAlignment.Stretch };
         var addInput = AddressInput("");
+        addInput.PlaceholderText = "输入库源地址";
+        AutomationProperties.SetName(addInput, "库源地址");
+        var addError = ErrorText();
         var add = PageLayout.AccentButton("添加");
         add.Click += (_, _) =>
         {
             var result = PluginMarkets.EditAddress(PluginMarkets.Configured(_preferences), null, addInput.Text);
-            if (!result.Success) { ShowError(error, result.Error!); return; }
-            if (!Save(_preferences with { PluginMarketUrls = result.Addresses }, error)) return;
-            urls.Children.Add(SourceRow(result.Addresses[^1], error, urls));
+            if (!result.Success) { ShowError(addError, result.Error!); return; }
+            if (!Save(_preferences with { PluginMarketUrls = result.Addresses }, addError)) return;
+            urls.Children.Add(SourceRow(result.Addresses[^1], urls));
             addInput.Text = "";
         };
 
-        foreach (string address in PluginMarkets.Configured(_preferences)) urls.Children.Add(SourceRow(address, error, urls));
+        foreach (string address in PluginMarkets.Configured(_preferences)) urls.Children.Add(SourceRow(address, urls));
+        _content.Children.Add(SettingsRow(SourceFields(Value("库"), addInput, addError), add));
         _content.Children.Add(urls);
-        _content.Children.Add(SettingsRow(addInput, add));
 
         var directory = PageLayout.AccentButton("打开");
         directory.Click += (_, _) => _host.OpenPluginDirectory();
@@ -373,6 +377,7 @@ internal sealed class SettingsPage : StackPanel
         var recordText = Detail(record is null ? "尚未检查" :
             $"上次检查：{record.CheckedAt:yyyy-MM-dd HH:mm} · {record.Count} 个插件"
             + (record.Errors.Length > 0 ? $" · {record.Errors.Length} 个错误" : ""));
+        recordText.FontSize = 12;
         var check = PageLayout.AccentButton("检查");
         check.Click += async (_, _) =>
         {
@@ -391,8 +396,7 @@ internal sealed class SettingsPage : StackPanel
             }
             finally { check.IsEnabled = true; }
         };
-        _content.Children.Add(Row("市场检查", check, null));
-        _content.Children.Add(recordText);
+        _content.Children.Add(Row("市场检查", check, recordText));
     }
 
     private void ShowSponsor()
@@ -401,7 +405,6 @@ internal sealed class SettingsPage : StackPanel
         DetachUpdatePage();
         foreach (var tab in _tabs) tab.IsChecked = false;
         _content.Children.Clear();
-        _content.Children.Add(PageLayout.SectionHeading("赞助 Hhub"));
         _content.Children.Add(Paragraph("如果 HHub 对你有帮助，可以在这里支持它的开发。"));
 
         var identity = new StackPanel { Spacing = 4 };
@@ -444,16 +447,14 @@ internal sealed class SettingsPage : StackPanel
         _refreshUpdate = null;
     }
 
-    private void AddUpdateSettings()
+    private void AddUpdateSettings(Button versionAction)
     {
-        _content.Children.Add(PageLayout.SectionHeading("软件更新"));
 
         var updateError = ErrorText();
         var automatic = new ComboBox
         {
             ItemsSource = HostUpdates.ScheduleLabels,
             SelectedIndex = HostUpdates.ScheduleIndex(_preferences),
-            Width = 152,
             VerticalAlignment = VerticalAlignment.Center
         };
         bool restoringInterval = false;
@@ -479,7 +480,6 @@ internal sealed class SettingsPage : StackPanel
         {
             ItemsSource = new[] { "稳定版", "预览版" },
             SelectedIndex = _preferences.UpdateChannel == "preview" ? 1 : 0,
-            Width = 152,
             VerticalAlignment = VerticalAlignment.Center
         };
         channel.SelectionChanged += (_, _) =>
@@ -498,7 +498,7 @@ internal sealed class SettingsPage : StackPanel
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         _content.Children.Add(SettingsRow(status, check));
 
-        var release = new StackPanel { Spacing = PageLayout.SettingsRowGap, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var release = new StackPanel { Spacing = SettingsCardGap, HorizontalAlignment = HorizontalAlignment.Stretch };
         var version = PageLayout.SectionHeading("");
         var download = PageLayout.AccentButton("下载");
         var downloadStatus = Paragraph("");
@@ -515,6 +515,8 @@ internal sealed class SettingsPage : StackPanel
         bool choosingFolder = false;
         _refreshUpdate = () =>
         {
+            versionAction.Content = _hostUpdates.Offer is null ? "更新日志" : "更新提示";
+            AutomationProperties.SetName(versionAction, (string)versionAction.Content);
             check.IsEnabled = !_hostUpdates.Checking && !_hostUpdates.Downloading;
             channel.IsEnabled = !_hostUpdates.Downloading;
             status.Text = _hostUpdates.Status;
@@ -557,40 +559,140 @@ internal sealed class SettingsPage : StackPanel
 
     private void AddAboutSettings()
     {
-        var history = new Button { Content = "更新日志" };
-        history.Click += async (_, _) => await ShowCurrentNotesAsync(XamlRoot);
-        var preview = new Button { Content = "预览更新提示" };
-        preview.Click += (_, _) => _previewUpdateNotice();
-        var versionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { history, preview } };
-        _content.Children.Add(Row($"版本 {HostReleaseFeed.CurrentVersion}", versionActions, null));
-        _content.Children.Add(Row("协议", Value("hhub.plugin/1 · schemaVersion 2"), null));
-        AddUpdateSettings();
+        var history = PageLayout.AccentButton("更新日志");
+        history.Click += async (_, _) =>
+        {
+            if (_hostUpdates.Offer is { } offer)
+            {
+                if (await ShowUpdateNotesAsync(XamlRoot, HostReleaseFeed.CurrentVersion, offer.Tag,
+                    offer.Changes ?? [new(offer.Tag, offer.Notes)]) == ContentDialogResult.Primary)
+                    await _hostUpdates.DownloadAsync(offer);
+            }
+            else
+                await ShowNotesDialogAsync(XamlRoot, "更新日志", Paragraph(HostReleaseFeed.ReadCurrentNotes()));
+        };
+        _content.Children.Add(Row($"版本 {HostReleaseFeed.CurrentVersion}", history, null));
+        AddUpdateSettings(history);
 
-        _content.Children.Add(PageLayout.SectionHeading("开源许可"));
+        var licenses = new StackPanel { Spacing = SettingsCardGap };
         var dependencies = new StackPanel { Spacing = 4 };
         foreach (string item in new[]
         {
-            ".NET 10 运行时与基础类库",
+            $".NET {Environment.Version.Major} 运行时与基础类库",
             "Windows App SDK / WinUI 3",
             "System.Security.Cryptography.Pkcs"
         })
         {
             dependencies.Children.Add(Detail("· " + item));
         }
-        _content.Children.Add(SettingsRow(dependencies, null));
-        if (_pluginLab is { } lab)
+        licenses.Children.Add(SettingsRow(dependencies, null));
+        foreach (var (title, relativePath) in new[]
         {
-            var pluginLicenses = new StackPanel { Spacing = PageLayout.SettingsRowGap };
-            _content.Children.Add(pluginLicenses);
-            _ = AddPluginLicensesAsync(lab, pluginLicenses);
+            (".NET 运行时许可", "dotnet/LICENSE.txt"),
+            (".NET 第三方声明", "dotnet/ThirdPartyNotices.txt"),
+            ("PawnIO 许可声明", "PawnIO-NOTICE.txt")
+        })
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, relativePath);
+            if (!File.Exists(path)) continue;
+            var open = PageLayout.AccentButton("打开");
+            var error = ErrorText();
+            open.Click += async (_, _) =>
+            {
+                try
+                {
+                    var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+                    if (await Windows.System.Launcher.LaunchFileAsync(file))
+                        error.Visibility = Visibility.Collapsed;
+                    else
+                        ShowError(error, "无法打开许可文件。");
+                }
+                catch (Exception exception) when (IsSettingsError(exception) || exception is System.Runtime.InteropServices.COMException)
+                {
+                    ShowError(error, "无法打开许可文件。");
+                }
+            };
+            licenses.Children.Add(Row(title, open, error));
         }
+        _content.Children.Add(new Expander
+        {
+            Header = "开源许可与协议文件",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = licenses
+        });
+        if (_pluginLab is { } lab)
+            _ = AddPluginLicensesAsync(lab, licenses);
     }
 
-    internal static Windows.Foundation.IAsyncOperation<ContentDialogResult> ShowCurrentNotesAsync(XamlRoot root) => new ContentDialog
+    internal static Windows.Foundation.IAsyncOperation<ContentDialogResult> ShowUpdateNotesAsync(
+        XamlRoot root, string current, string target, HostReleaseFeed.ReleaseNotes[] changes, bool preview = false)
     {
-        XamlRoot = root, Title = "更新日志", CloseButtonText = "关闭",
-        Content = new ScrollViewer { MaxHeight = 350, Content = Paragraph(HostReleaseFeed.ReadCurrentNotes()) }
-    }.ShowAsync();
+        var notes = new StackPanel { Spacing = 10 };
+        notes.Children.Add(Value($"当前版本 {current.TrimStart('v')} → 新版本 {target.TrimStart('v')}"));
+        if (preview) notes.Children.Add(Paragraph("模拟检测到更新 · 示例日志"));
+        foreach (var change in changes)
+        {
+            notes.Children.Add(new StackPanel
+            {
+                Spacing = 3,
+                Children =
+                {
+                    Value($"HHub {change.Tag.TrimStart('v')}"),
+                    Paragraph(string.IsNullOrWhiteSpace(change.Text) ? "该版本未提供更新日志。" : change.Text)
+                }
+            });
+        }
+        return ShowNotesDialogAsync(root, "更新提示", notes, offerUpdate: true);
+    }
+
+    private static Windows.Foundation.IAsyncOperation<ContentDialogResult> ShowNotesDialogAsync(
+        XamlRoot root, string title, FrameworkElement notes, bool offerUpdate = false)
+    {
+        var closeStyle = new Style(typeof(Button))
+        {
+            BasedOn = (Style)Application.Current.Resources["DefaultButtonStyle"]
+        };
+        closeStyle.Setters.Add(new Setter(FrameworkElement.WidthProperty, 84d));
+        var dialog = new ReleaseNotesDialog
+        {
+            XamlRoot = root,
+            Title = title,
+            CloseButtonText = offerUpdate ? "稍后更新" : "关闭",
+            CloseButtonStyle = closeStyle,
+            PrimaryButtonText = offerUpdate ? "更新" : "",
+            DefaultButton = offerUpdate ? ContentDialogButton.Primary : ContentDialogButton.Close,
+            Content = new ScrollViewer
+            {
+                Width = Math.Clamp(root.Size.Width - 72, 220, 724),
+                MaxHeight = 350,
+                Content = notes
+            }
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 752d;
+        dialog.Resources["ContentDialogPadding"] = new Thickness(12);
+        dialog.Resources["ContentDialogTitleMargin"] = new Thickness(0, 0, 0, 6);
+        dialog.Resources["ContentDialogTopOverlay"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        dialog.Resources["ContentDialogSeparatorThickness"] = new Thickness(0);
+        return dialog.ShowAsync();
+    }
+
+    private sealed class ReleaseNotesDialog : ContentDialog
+    {
+        protected override void OnApplyTemplate()
+        {
+            base.OnApplyTemplate();
+            if (GetTemplateChild("CloseButton") is Button close)
+                close.HorizontalAlignment = HorizontalAlignment.Right;
+            if (PrimaryButtonText.Length != 0 && GetTemplateChild("PrimaryButton") is Button { Parent: Grid commands } primary)
+            {
+                commands.ColumnDefinitions[2].Width = GridLength.Auto;
+                commands.ColumnDefinitions[4].Width = GridLength.Auto;
+                Grid.SetColumn(primary, 2);
+                primary.Width = 84;
+            }
+        }
+    }
 
     private async Task AddPluginLicensesAsync(PluginLab lab, StackPanel section)
     {
@@ -598,7 +700,7 @@ internal sealed class SettingsPage : StackPanel
         {
             foreach (var notice in await lab.ReadLicensesAsync())
             {
-                if (_selected != 3 || !_content.Children.Contains(section)) return;
+                if (_selected != 3 || !_content.Children.OfType<Expander>().Any(panel => ReferenceEquals(panel.Content, section))) return;
                 var panel = new Expander
                 {
                     Header = notice.Name, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -629,31 +731,113 @@ internal sealed class SettingsPage : StackPanel
         { Trace.WriteLine(error); }
     }
 
-    private Border SourceRow(string address, TextBlock error, StackPanel host)
+    private Border SourceRow(string address, StackPanel host)
     {
-        var input = AddressInput(address);
-        var update = PageLayout.AccentButton("保存");
-        var remove = new Button { Content = "移除", VerticalAlignment = VerticalAlignment.Center };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        actions.Children.Add(update);
-        actions.Children.Add(remove);
-        var row = SettingsRow(input, actions);
-        update.Click += (_, _) =>
+        var label = Value(SourceLabel(host.Children.Count));
+        var addressText = Value(address);
+        addressText.TextTrimming = TextTrimming.CharacterEllipsis;
+        var display = new ContentControl
         {
-            string[] existing = PluginMarkets.Configured(_preferences);
-            var result = PluginMarkets.EditAddress(existing, Array.IndexOf(existing, address), input.Text);
-            if (!result.Success) { ShowError(error, result.Error!); return; }
-            int index = Array.IndexOf(existing, address);
-            if (!Save(_preferences with { PluginMarketUrls = result.Addresses }, error)) return;
-            address = result.Addresses[index];
-            input.Text = address;
+            IsTabStop = true, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new Border
+            {
+                Style = (Style)Application.Current.Resources["LibraryAddressDisplayStyle"],
+                Child = addressText
+            }
         };
+        AutomationProperties.SetLabeledBy(display, label);
+        AutomationProperties.SetHelpText(display, "双击或按 Enter 编辑地址");
+        var input = AddressInput(address);
+        input.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLabeledBy(input, label);
+        var error = ErrorText();
+        var remove = PageLayout.AccentButton("移除");
+        AutomationProperties.SetLabeledBy(remove, label);
+        var addressField = new Grid { Children = { display, input } };
+        var row = SettingsRow(SourceFields(label, addressField, error), remove);
+        row.Tag = label;
+        var tooltip = new ToolTip { Content = address + "\n双击编辑" };
+        ToolTipService.SetToolTip(display, tooltip);
+        bool editing = false;
+
+        void BeginEdit()
+        {
+            editing = true;
+            error.Visibility = Visibility.Collapsed;
+            input.Text = address;
+            input.Visibility = Visibility.Visible;
+            input.Focus(FocusState.Programmatic);
+            display.Visibility = Visibility.Collapsed;
+            input.SelectAll();
+        }
+
+        void EndEdit(bool save, bool returnFocus = false)
+        {
+            if (!editing) return;
+            editing = false;
+            if (save && input.Text.Trim() != address)
+            {
+                string[] existing = PluginMarkets.Configured(_preferences);
+                int index = Array.IndexOf(existing, address);
+                var result = PluginMarkets.EditAddress(existing, index, input.Text);
+                if (!result.Success) ShowError(error, result.Error!);
+                else if (Save(_preferences with { PluginMarketUrls = result.Addresses }, error))
+                {
+                    address = result.Addresses[index];
+                    addressText.Text = address;
+                    tooltip.Content = address + "\n双击编辑";
+                }
+            }
+            display.Visibility = Visibility.Visible;
+            input.Visibility = Visibility.Collapsed;
+            if (returnFocus) display.Focus(FocusState.Keyboard);
+        }
+
+        display.DoubleTapped += (_, args) =>
+        {
+            args.Handled = true;
+            BeginEdit();
+        };
+        display.KeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Enter && args.Key != VirtualKey.F2) return;
+            args.Handled = true;
+            BeginEdit();
+        };
+        input.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Enter && args.Key != VirtualKey.Escape) return;
+            args.Handled = true;
+            EndEdit(save: args.Key == VirtualKey.Enter, returnFocus: true);
+        };
+        input.LostFocus += (_, _) => EndEdit(save: true);
         remove.Click += (_, _) =>
         {
             var remaining = PluginMarkets.Configured(_preferences).Where(item => item != address).ToArray();
-            if (Save(_preferences with { PluginMarketUrls = remaining }, error)) host.Children.Remove(row);
+            if (!Save(_preferences with { PluginMarketUrls = remaining }, error)) return;
+            int index = host.Children.IndexOf(row);
+            host.Children.RemoveAt(index);
+            for (; index < host.Children.Count; index++)
+                if (host.Children[index] is Border { Tag: TextBlock sourceLabel })
+                    sourceLabel.Text = SourceLabel(index);
         };
         return row;
+    }
+
+    private static string SourceLabel(int index)
+    {
+        const string labels = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳㉑㉒㉓㉔㉕㉖㉗㉘㉙㉚㉛㉜";
+        return index < labels.Length ? labels[index].ToString() : (index + 1).ToString();
+    }
+
+    private static Grid SourceFields(TextBlock label, FrameworkElement address, TextBlock error)
+    {
+        var fields = new StackPanel { Spacing = 4, Children = { address, error } };
+        var content = new Grid { ColumnSpacing = 12, Children = { label, fields } };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        content.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(fields, 1);
+        return content;
     }
 
     private bool Save(UserPreferences updated, TextBlock error)
@@ -692,19 +876,45 @@ internal sealed class SettingsPage : StackPanel
         return SettingsRow(labels, control);
     }
 
-    private static Border SettingsRow(FrameworkElement content, FrameworkElement? action)
+    internal static Border SettingsRow(FrameworkElement content, FrameworkElement? action)
     {
-        if (action is ComboBox picker) picker.Width = ChoiceWidth;
+        if (action is ComboBox picker)
+        {
+            picker.Width = RefreshRateChoiceWidth;
+            picker.VerticalAlignment = VerticalAlignment.Center;
+            action = new Grid { Height = SettingsControlSlotHeight, Children = { picker } };
+        }
+        else if (action is ToggleSwitch toggle)
+        {
+            toggle.HorizontalAlignment = HorizontalAlignment.Right;
+            toggle.VerticalAlignment = VerticalAlignment.Center;
+            // Align the visible track with the other action edges.
+            toggle.RenderTransform = new TranslateTransform { X = 12 };
+            action = new Grid { Height = SettingsControlSlotHeight, Children = { toggle } };
+        }
+        else if (action is Button button)
+        {
+            button.Style ??= (Style)Application.Current.Resources["SubtleButtonStyle"];
+        }
         var row = PageLayout.CardRow(content, action);
+        row.ClearValue(MinHeightProperty);
+        row.Padding = new Thickness(12, 8, 12, 8);
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
-        row.Padding = new Thickness(PageLayout.SettingsRowPadding.Left, 5, PageLayout.SettingsRowPadding.Right, 5);
+        ((FrameworkElement)row.Child).MinHeight = DefaultSettingsCardHeight - row.Padding.Top - row.Padding.Bottom
+            - row.BorderThickness.Top - row.BorderThickness.Bottom;
         return row;
     }
 
-    private static TextBox AddressInput(string address) => new()
+    private static TextBox AddressInput(string address)
     {
-        Text = address, VerticalAlignment = VerticalAlignment.Center
-    };
+        var input = new TextBox
+        {
+            Text = address, VerticalAlignment = VerticalAlignment.Center,
+            Style = (Style)Application.Current.Resources["LibraryAddressInputStyle"]
+        };
+        input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+        return input;
+    }
 
     private static TextBlock Detail(string text) => new()
     {

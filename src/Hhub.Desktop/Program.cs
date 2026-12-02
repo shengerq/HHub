@@ -19,22 +19,15 @@ internal static class Program
 
         if (!HasPackageIdentity())
             _ = SetCurrentProcessExplicitAppUserModelID(HostInstallation.UsesUnifiedExecutable ? "Hhub" : "HHub.Desktop");
-        if (arguments is ["--tray-services", var stopEvent, var trayMode, .. var trayArguments])
-        {
-            InitializeTrayServicesAsync(trayArguments, stopEvent, trayMode == "--background").GetAwaiter().GetResult();
-            return 0;
-        }
+        if (arguments is ["--tray-services", var stopEvent, .. var trayArguments])
+            return InitializeTrayServicesAsync(trayArguments, stopEvent).GetAwaiter().GetResult();
         if (arguments is not ["--from-tray", _, ..])
         {
-            if (HostInstallation.UsesUnifiedExecutable) return RunHhubTray();
             if (StartTray(arguments)) return 0;
         }
         StartDesktop();
         return 0;
     }
-
-    [DllImport("Hhub.Tray.Native.dll", ExactSpelling = true)]
-    private static extern int RunHhubTray();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void StartDesktop()
@@ -50,7 +43,7 @@ internal static class Program
 
     internal static void SyncPreferences(UserPreferences preferences)
     {
-        PluginActivation.SyncDefaults(preferences);
+        if (PluginPreferences.Isolated) return;
         try
         {
             PluginPreferences.MigrateStartup(HostInstallation.TrayExecutable, preferences);
@@ -83,16 +76,21 @@ internal static class Program
             ? new PluginLab(profile, [package, .. arguments.Skip(4)], fingerprint) : HostInstallation.LoadPlugins();
     }
 
-    private static async Task InitializeTrayServicesAsync(string[] arguments, string stopEvent, bool background)
+    private static async Task<int> InitializeTrayServicesAsync(string[] arguments, string stopEvent)
     {
         try
         {
-            using var stop = EventWaitHandle.OpenExisting(stopEvent);
+            using var stop = EventWaitHandle.OpenExisting("Local\\" + stopEvent);
+            using var status = EventWaitHandle.OpenExisting("Local\\" + stopEvent + ".Status");
+            using var desktopPresent = EventWaitHandle.OpenExisting("Local\\" + stopEvent + ".Desktop");
+            using var idleRequest = EventWaitHandle.OpenExisting("Local\\" + stopEvent + ".Idle");
             using var lifetime = new CancellationTokenSource();
             var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var wait = ThreadPool.RegisterWaitForSingleObject(stop, (_, _) => stopped.TrySetResult(), null, Timeout.Infinite, executeOnlyOnce: true);
             var cancel = CancelWhenStoppedAsync();
             PluginLab? lab = null;
+            using var updates = new HostUpdates();
+            int statusBusy = 0;
             try
             {
                 var preferences = PluginPreferences.Load();
@@ -100,20 +98,29 @@ internal static class Program
                 TrayBattery.LoadVisibility();
                 lab = GetPluginLab(arguments);
                 var tasks = new List<Task>();
+                var server = new TrayPluginServer();
                 if (lab is not null)
                 {
                     lab.SetEfficiencyMode(preferences.EfficiencyInTray);
-                    try
-                    {
-                        if (await FindBatteryProviderAsync(lab).WaitAsync(lifetime.Token) is { } provider)
-                            TrayBattery.Register(provider.Entry, provider.Id, provider.Name, provider.Data);
-                    }
-                    catch (Exception error) when (error is not OperationCanceledException) { Trace.WriteLine(error); }
-                    if (background) tasks.Add(lab.MaintainLongRunningAsync(lifetime.Token));
-                    tasks.Add(TrayDeviceStatus.PublishAsync(lab, lifetime.Token));
+                    tasks.Add(server.RunAsync(lab, stopEvent, lifetime.Token));
+                    tasks.Add(lab.MaintainLongRunningAsync(lifetime.Token));
+                    tasks.Add(PublishTrayStatusAsync(lab, status, busy => Volatile.Write(ref statusBusy, busy ? 1 : 0), lifetime.Token));
                 }
-                if (background && preferences.AutomaticUpdates) tasks.Add(CheckUpdatesInTrayAsync(lifetime.Token));
-                await Task.WhenAll(tasks);
+                if (!PluginPreferences.Isolated && preferences.AutomaticUpdates)
+                    tasks.Add(CheckUpdatesInTrayAsync(updates, desktopPresent, lifetime.Token));
+                var idle = WaitForTrayIdleAsync(lab, idleRequest, () => desktopPresent.WaitOne(0) || server.HasRecentClients
+                    || Volatile.Read(ref statusBusy) != 0 || updates.Checking, lifetime.Token);
+                var completed = await Task.WhenAny(tasks.Append(idle)).ConfigureAwait(false);
+                await completed.ConfigureAwait(false);
+                await lifetime.CancelAsync().ConfigureAwait(false);
+                try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                if (completed == idle && !stop.WaitOne(0))
+                {
+                    ScheduleTrayWake();
+                    return 16;
+                }
+                return 0;
             }
             finally
             {
@@ -129,18 +136,96 @@ internal static class Program
                 await lifetime.CancelAsync();
             }
         }
-        catch (OperationCanceledException) { }
-        catch (Exception error) { Trace.WriteLine(error); }
+        catch (OperationCanceledException) { return 0; }
+        catch (Exception error) { Trace.WriteLine(error); return 1; }
     }
 
-    private static async Task CheckUpdatesInTrayAsync(CancellationToken token)
+    private static async Task WaitForTrayIdleAsync(PluginLab? lab, EventWaitHandle request, Func<bool> busy, CancellationToken token)
     {
-        using var updates = new HostUpdates();
+        var requests = new SemaphoreSlim(0, 1);
+        var wait = ThreadPool.RegisterWaitForSingleObject(request, (_, _) =>
+        {
+            try { requests.Release(); }
+            catch (SemaphoreFullException) { }
+        }, null, Timeout.Infinite, executeOnlyOnce: false);
+        try
+        {
+            while (true)
+            {
+                await requests.WaitAsync(token).ConfigureAwait(false);
+                if (!busy() && (lab is null || !await lab.IsRequiredInTrayAsync(token).ConfigureAwait(false)))
+                    return;
+            }
+        }
+        finally { wait.Unregister(null); }
+    }
+
+    private static void ScheduleTrayWake()
+    {
+        if (PluginPreferences.Isolated) return;
+        try
+        {
+            var delay = HostUpdates.DelayUntilScheduledCheck(PluginPreferences.Load());
+            if (delay is null) return;
+            nint window = FindWindow(HostInstallation.TrayWindowClass, null);
+            if (window == 0) return;
+            nint milliseconds = (int)Math.Clamp(Math.Ceiling(delay.Value.TotalMilliseconds), 1000, int.MaxValue);
+            PostMessage(window, 0x8007, (nuint)Environment.ProcessId, milliseconds);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { Trace.WriteLine(error); }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "FindWindowW", CharSet = CharSet.Unicode)]
+    private static extern nint FindWindow(string className, string? name);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessage(nint window, uint message, nuint wParam, nint lParam);
+
+    private static async Task PublishTrayStatusAsync(PluginLab lab, EventWaitHandle request, Action<bool> setBusy, CancellationToken token)
+    {
+        var requests = new SemaphoreSlim(0, 1);
+        var wait = ThreadPool.RegisterWaitForSingleObject(request, (_, _) =>
+        {
+            try { requests.Release(); }
+            catch (SemaphoreFullException) { }
+        }, null, Timeout.Infinite, executeOnlyOnce: false);
+        try
+        {
+            await PublishAsync(includeDeviceStatus: false).ConfigureAwait(false);
+            while (true)
+            {
+                await requests.WaitAsync(token).ConfigureAwait(false);
+                await PublishAsync(includeDeviceStatus: true).ConfigureAwait(false);
+            }
+        }
+        finally { wait.Unregister(null); }
+
+        async Task PublishAsync(bool includeDeviceStatus)
+        {
+            setBusy(true);
+            try
+            {
+                if (await FindBatteryProviderAsync(lab).WaitAsync(token).ConfigureAwait(false) is { } provider)
+                    TrayBattery.Register(provider.Entry, provider.Id, provider.Name, provider.Data);
+                if (includeDeviceStatus) await TrayDeviceStatus.PublishAsync(lab, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is not OperationCanceledException) { Trace.WriteLine(error); }
+            finally { setBusy(false); }
+        }
+    }
+
+    private static async Task CheckUpdatesInTrayAsync(HostUpdates updates, EventWaitHandle desktopPresent, CancellationToken token)
+    {
         using var cancel = token.Register(updates.Dispose);
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
         do
         {
-            try { await updates.CheckScheduledAsync(PluginPreferences.Load()); }
+            try
+            {
+                if (!desktopPresent.WaitOne(0))
+                    await updates.CheckScheduledAsync(PluginPreferences.Load());
+            }
             catch (Exception error) { Trace.WriteLine(error); }
         }
         while (await timer.WaitForNextTickAsync(token));
@@ -155,7 +240,9 @@ internal static class Program
         if (candidates.Length != 1) return null;
         var (_, registered) = await lab.RegisterAsync(definition => definition.Id == candidates[0].Definition.Id).ConfigureAwait(false);
         if (registered is not [var provider]) return null;
-        string entry = Path.Combine(provider.Directory, "tray-battery.exe");
+        string entry = Path.Combine(provider.Directory, "tray-battery.dll");
+        if (!HostInstallation.UsesUnifiedExecutable || !File.Exists(entry))
+            entry = Path.Combine(provider.Directory, "tray-battery.exe");
         bool withTarget = provider.Definition.Provides.Any(service => service.Contract == "tray.battery" && service.Version == "1.1");
         if (!File.Exists(entry)) return null;
         string? data = withTarget ? Directory.CreateDirectory(store.DataDirectory(provider.Definition.Id)).FullName : null;

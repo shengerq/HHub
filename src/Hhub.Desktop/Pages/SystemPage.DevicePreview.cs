@@ -33,12 +33,10 @@ internal sealed partial class SystemPage
         _deviceArea.ColumnDefinitions.Clear();
         if (showPreview)
         {
-            _deviceArea.ColumnDefinitions.Add(new() { Width = new GridLength(3, GridUnitType.Star) });
-            _deviceArea.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
+            _deviceArea.ColumnDefinitions.Add(new ColumnDefinition());
+            _deviceArea.ColumnDefinitions.Add(new ColumnDefinition());
         }
         SetColumn(_devices, showPreview ? 1 : 0);
-        foreach (var item in _devices.Items.OfType<ListBoxItem>())
-            item.Height = _showDevicePreview ? DeviceCardHeight : CompactDeviceCardHeight;
         _devicePreview.Visibility = _showDevicePreview ? Visibility.Visible : Visibility.Collapsed;
         _devicePreview.Style = ResourceStyle("DashboardCardStyle");
         ShowDevicePreview();

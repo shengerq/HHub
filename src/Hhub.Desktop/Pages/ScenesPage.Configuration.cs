@@ -66,122 +66,188 @@ internal sealed partial class ScenesPage
         _ = RefreshAsync();
     }
 
+    private const double ConfigurationButtonWidth = 96;
+
     private Border ConfigurationDeviceRow(ConnectedPeripheral device,
         Dictionary<string, SceneDeviceBinding>? bindings, Action? bindingChanged, CancellationToken token)
     {
-        if (device.DeviceProvider is not { } provider) return DeviceRow(device);
         string target = device.Id;
-        var choices = new ComboBox { MinWidth = 128, MaxWidth = 224, MaxDropDownHeight = 320,
-            HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
-        AutomationProperties.SetName(choices, $"{device.Name} 场景配置");
+        string? provider = device.DeviceProvider;
+        bool preview = false;
+#if DEBUG
+        preview = PeripheralInventory.IsLayoutPreviewEnabled && target is "preview:mouse" or "preview:keyboard";
+#endif
+        if (provider is null && !device.HasDevicePlugin && !preview) return DeviceRow(device);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var choices = new ScrollViewer
+        {
+            Content = buttons, FlowDirection = FlowDirection.RightToLeft,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        var actions = new StackPanel { Spacing = 4, Visibility = Visibility.Collapsed, Children = { choices, status } };
+        var actions = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { choices, status } };
         var card = DeviceRow(device, actions);
-        bool reading = false;
-        bool refreshing = false;
-        bool saving = false;
-        bool canCapture = false;
-        string? readNotice = null;
+        var configurationButtons = new List<(Button Button, SceneConfiguration? Configuration)>();
         SceneConfiguration[] options = [];
+        SceneConfiguration? applied = null;
+        bool busy = false;
+        bool canCapture = preview;
+
+        void ShowStatus(string? message)
+        {
+            status.Text = message ?? "";
+            status.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        void UpdateSelection()
+        {
+            foreach (var (button, configuration) in configurationButtons)
+            {
+                string style = configuration is not null && applied is not null
+                    && SceneDeviceConfigurations.Matches(applied, configuration)
+                    ? "AccentButtonStyle" : "DefaultButtonStyle";
+                button.Style = (Style)Application.Current.Resources[style];
+            }
+        }
+
+        void AddChoice(string label, SceneConfiguration? configuration)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis },
+                Width = ConfigurationButtonWidth, Padding = new Thickness(6, 6, 6, 6),
+                FlowDirection = FlowDirection.LeftToRight,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(button, $"{device.Name} · {label}");
+            if (configuration is not null)
+            {
+                string source = configuration.PresetId is not null ? "插件配置"
+                    : configuration.Selector is "mouse.onboard.active" or "keyboard.profile" ? "板载配置" : "插件配置";
+                ToolTipService.SetToolTip(button, $"{source} · {label}");
+                if (bindings is null && (provider is not null || preview))
+                    EnableConfigurationDrag(button, target, new(provider ?? "", device.Name, configuration), preview, token);
+            }
+            button.Click += async (_, _) => await SetConfigurationAsync(configuration, capture: false);
+            buttons.Children.Add(button);
+            configurationButtons.Add((button, configuration));
+        }
 
         void ShowChoices()
         {
-            refreshing = true;
-            try
+            buttons.Children.Clear();
+            configurationButtons.Clear();
+            if (canCapture || options.Length == 0)
             {
-                var selected = bindings?.GetValueOrDefault(target);
-                var items = new List<ComboBoxItem>();
-                if (bindings is not null && (options.Length != 0 || selected is not null))
-                    items.Add(new ComboBoxItem { Content = "不加入场景" });
-                foreach (var option in options)
-                    items.Add(new ComboBoxItem { Content = SceneDeviceConfigurations.MenuLabel(option), Tag = option });
-                if (canCapture)
+                var add = new Button
                 {
-                    var add = DeviceConfigurationMenu.AddOption();
-                    add.Tag = "+";
-                    if (bindings is not null) add.Content = "保存当前配置并关联…";
-                    items.Add(add);
-                }
-                var active = selected?.PluginId == provider ? selected.Configuration : null;
-                if (choices.Items.Count != items.Count || choices.Items.Cast<ComboBoxItem>().Zip(items)
-                    .Any(pair => !Equals(pair.First.Tag, pair.Second.Tag) || !Equals(pair.First.Content, pair.Second.Content)))
-                    choices.ItemsSource = items;
-                int index = active is null ? -1 : items.FindIndex(item => item.Tag is SceneConfiguration option
-                    && SceneDeviceConfigurations.Matches(active, option));
-                if (choices.SelectedIndex != index) choices.SelectedIndex = index;
-                choices.PlaceholderText = bindings is not null ? "选择要关联的配置"
-                    : options.Length == 0 && canCapture ? "＋ 添加配置" : "选择配置";
-                choices.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-                actions.Visibility = items.Count == 0 && readNotice is null ? Visibility.Collapsed : Visibility.Visible;
+                    Content = "+", Width = ConfigurationButtonWidth, VerticalAlignment = VerticalAlignment.Center,
+                    Style = (Style)Application.Current.Resources["DefaultButtonStyle"]
+                };
+                AutomationProperties.SetName(add, $"为 {device.Name} 添加配置");
+                add.Click += async (_, _) => await SetConfigurationAsync(null, capture: true);
+                buttons.Children.Add(add);
             }
-            finally { refreshing = false; }
+            foreach (var option in options) AddChoice(SceneDeviceConfigurations.MenuLabel(option), option);
+            if (bindings is not null && (options.Length != 0 || bindings.ContainsKey(target)))
+                AddChoice("不加入场景", null);
+            UpdateSelection();
         }
 
-        choices.SelectionChanged += async (_, _) =>
+        async Task SetConfigurationAsync(SceneConfiguration? configuration, bool capture)
         {
-            if (refreshing || saving || token.IsCancellationRequested || choices.SelectedItem is not ComboBoxItem item) return;
-            choices.IsDropDownOpen = false;
-            if (bindings is null && item.Tag is SceneConfiguration)
-            {
-                _openDevice(device);
-                return;
-            }
-            var configuration = item.Tag as SceneConfiguration;
-            if (item.Tag is string && choices.XamlRoot is { } root)
-            {
-                saving = true;
-                choices.IsEnabled = false;
-                status.Visibility = Visibility.Collapsed;
-                try
-                {
-                    string? name = await DeviceConfigurationMenu.AskNameAsync(root, options.Select(SceneDeviceConfigurations.MenuLabel));
-                    if (name is null || token.IsCancellationRequested) return;
-                    configuration = await _configurations.CaptureAsync(provider, target, name, token);
-                    options = [.. options, configuration];
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-                catch (Exception error) when (SceneDeviceConfigurations.IsDeviceError(error))
-                {
-                    System.Diagnostics.Trace.WriteLine(error);
-                    status.Text = "无法保存配置，请确认设备已连接并唤醒。";
-                    status.Visibility = Visibility.Visible;
-                    return;
-                }
-                finally
-                {
-                    saving = false;
-                    if (!token.IsCancellationRequested) { choices.IsEnabled = true; ShowChoices(); }
-                }
-            }
-            if (token.IsCancellationRequested || bindings is null) return;
-            if (configuration is null) bindings.Remove(target);
-            else bindings[target] = new(provider, device.Name, configuration);
-            ShowChoices();
-            bindingChanged?.Invoke();
-        };
-
-        async Task ReadOptionsAsync()
-        {
-            if (reading || saving || token.IsCancellationRequested) return;
-            reading = true;
+            if (busy || token.IsCancellationRequested) return;
+            UpdateSelection();
+            busy = true;
+            choices.IsEnabled = false;
+            ShowStatus(null);
             try
             {
-                var result = await _configurations.ListAsync(provider, target, token);
-                if (token.IsCancellationRequested || saving) return;
-                options = result.Configurations;
-                canCapture = result.CanCapture;
-                readNotice = result.Notice;
-                status.Text = readNotice ?? "";
-                status.Visibility = readNotice is null ? Visibility.Collapsed : Visibility.Visible;
-                ShowChoices();
+                if (capture)
+                {
+                    if (!canCapture)
+                    {
+                        _openDevice(device);
+                        return;
+                    }
+                    if (choices.XamlRoot is not { } root) return;
+                    string? name = await DeviceConfigurationMenu.AskNameAsync(root, options.Select(SceneDeviceConfigurations.MenuLabel));
+                    if (name is null || token.IsCancellationRequested) return;
+                    configuration = preview ? new SceneConfiguration(name, PresetId: Guid.NewGuid().ToString("N"))
+                        : await _configurations.CaptureAsync(provider!, target, name, token);
+                    options = [.. options, configuration];
+                    ShowChoices();
+                }
+                if (token.IsCancellationRequested) return;
+                if (bindings is not null)
+                {
+                    if (capture) applied = configuration;
+                    if (!preview)
+                    {
+                        if (configuration is null) bindings.Remove(target);
+                        else if (provider is not null) bindings[target] = new(provider, device.Name, configuration);
+                        bindingChanged?.Invoke();
+                    }
+                }
+                else if (configuration is not null)
+                {
+                    if (!capture && !preview)
+                        await _configurations.ApplyAsync(target, new(provider!, device.Name, configuration), token);
+                    applied = configuration;
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (SceneDeviceConfigurations.IsDeviceError(error))
-            { System.Diagnostics.Trace.WriteLine(error); }
-            finally { reading = false; }
+            {
+                System.Diagnostics.Trace.WriteLine(error);
+                ShowStatus(capture ? "无法保存配置，请确认设备已连接并唤醒。" : "无法切换配置，请确认设备已连接并唤醒。");
+            }
+            finally
+            {
+                busy = false;
+                if (!token.IsCancellationRequested)
+                {
+                    choices.IsEnabled = true;
+                    UpdateSelection();
+                }
+            }
         }
 
-        _ = ReadOptionsAsync();
+        async Task ReadOptionsAsync()
+        {
+            try
+            {
+                var result = await _configurations.ListAsync(provider!, target, token);
+                if (token.IsCancellationRequested) return;
+                options = result.Configurations;
+                applied = result.Active;
+                canCapture = result.CanCapture;
+                ShowStatus(result.Notice);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception error) when (SceneDeviceConfigurations.IsDeviceError(error))
+            {
+                System.Diagnostics.Trace.WriteLine(error);
+                ShowStatus("暂时无法读取插件配置。");
+            }
+            if (!token.IsCancellationRequested) ShowChoices();
+        }
+
+        if (preview)
+        {
+            if (target == "preview:mouse")
+            {
+                options = [new("板载 1", Selector: "mouse.onboard.active", SelectorValue: 1),
+                    new("低延迟", PresetId: "preview:low-latency")];
+                applied = options[0];
+            }
+            ShowChoices();
+        }
+        else if (provider is not null) _ = ReadOptionsAsync();
+        else ShowChoices();
         return card;
     }
 

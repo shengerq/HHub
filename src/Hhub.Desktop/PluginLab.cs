@@ -45,12 +45,24 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
                         or System.Security.Cryptography.CryptographicException or JsonException) { Trace.WriteLine(error); }
                 }
                 await startupGate.WaitAsync().ConfigureAwait(false);
-                try { return await store.InstallAsync(path).ConfigureAwait(false); }
+                try
+                {
+                    long queued = Stopwatch.GetTimestamp();
+                    while (true)
+                    {
+                        try { return await store.InstallAsync(path, expectedArchiveHash: reference.Sha256,
+                            reuseIdenticalPackage: true).ConfigureAwait(false); }
+                        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 &&
+                            Stopwatch.GetElapsedTime(queued) < TimeSpan.FromSeconds(5))
+                        { await Task.Delay(100).ConfigureAwait(false); }
+                    }
+                }
                 finally { startupGate.Release(); }
             })));
         }).ToDictionary(source => source.Candidate.Definition.Id, StringComparer.Ordinal);
         foreach (var package in installed.Values)
-            sources.TryAdd(package.Definition.Id, new Source(package, new(() => Task.Run(() => store.VerifyInstalled(package)))));
+            sources.TryAdd(package.Definition.Id, new Source(package,
+                new(() => Task.Run(() => store.VerifyInstalled(package))), RequiresRegistration: false));
         return (store, sources.Values.ToArray(), startupGate);
     }));
 
@@ -68,7 +80,14 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
         }
     }
 
-    private sealed record Source(InstalledPackage Candidate, Lazy<Task<InstalledPackage>> Registration);
+    private sealed record Source(InstalledPackage Candidate, Lazy<Task<InstalledPackage>> Registration,
+        bool RequiresRegistration = true)
+    {
+        // Installed manifests are enough to select a worker. PluginSession validates the
+        // active receipt and complete payload under the session lease before execution.
+        public Task<InstalledPackage> PrepareWorkerAsync(CancellationToken token) => RequiresRegistration
+            ? Registration.Value.WaitAsync(token) : Task.FromResult(Candidate);
+    }
 
     public string Profile => Path.GetFullPath(profile);
     public bool AcceptsImports => packages.Length == 0;
@@ -78,7 +97,7 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
         CertifiedPackages.ReadCertifiedReference(path, new CertificationPolicy(Signers(fingerprint, previousSigners))));
 
     public async Task InstallPackageAsync(string path, string? expectedId = null, string? expectedVersion = null, string? expectedHash = null,
-        bool preventDowngrade = false, CancellationToken cancellationToken = default)
+        bool preventDowngrade = false, CancellationToken cancellationToken = default, bool trayOwner = false)
     {
         var (store, _, startupGate) = await _catalog.Value.WaitAsync(cancellationToken);
         await startupGate.WaitAsync(cancellationToken);
@@ -89,33 +108,52 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
             if (expectedId is not null && (verified.Definition.Id != expectedId || verified.Definition.Version != expectedVersion))
                 throw new InvalidDataException("下载的插件与库中的身份或版本不一致。");
             string id = verified.Definition.Id;
+            if (TrayConnection is { } connection)
+            {
+                try
+                {
+                    await connection.SendAsync(new("install", id, expectedHash ?? verified.Sha256,
+                        Path: Path.GetFullPath(path), Version: verified.Definition.Version, PreventDowngrade: preventDowngrade),
+                        cancellationToken);
+                    NativePluginPage.ReleaseModule(id);
+                }
+                finally { RefreshCatalog(startupGate); }
+                return;
+            }
             if (preventDowngrade && store.DiscoverManifests().Plugins.FirstOrDefault(item => item.Definition.Id == id) is { } current
                 && Version.Parse(current.Definition.Version) >= Version.Parse(verified.Definition.Version))
                 throw new InvalidDataException("已安装相同或更新版本的插件。");
             await ChangeWorkerAsync(id, async () =>
             {
                 var plugin = await Task.Run(() => store.InstallAsync(path, expectedArchiveHash: expectedHash ?? verified.Sha256));
-                NativePluginPage.ReleaseModule(id);
+                if (!trayOwner) NativePluginPage.ReleaseModule(id);
                 if (PluginActivation.Read(plugin.Definition.Id) == PluginActivation.Mode.Removed)
                     PluginActivation.Save(plugin.Definition.Id, PluginActivation.Mode.Default);
-                _catalog = MakeCatalog(profile, packages, Signers(fingerprint, previousSigners), startupGate);
+                RefreshCatalog(startupGate);
             });
         }
         finally { startupGate.Release(); }
     }
 
-    public bool Running(string id)
-    {
-        lock (_efficiencyGate)
-            return _workers.Any(worker => worker.Id == id && worker.Process.TryGetTarget(out var process) && IsLive(process));
-    }
+    private void RefreshCatalog(SemaphoreSlim startupGate) =>
+        _catalog = MakeCatalog(profile, packages, Signers(fingerprint, previousSigners), startupGate);
 
-    public async Task SetActivationAsync(string id, PluginActivation.Mode mode)
+    public async Task SetActivationAsync(string id, PluginActivation.Mode mode, bool trayOwner = false)
     {
         var (store, _, startupGate) = await _catalog.Value;
         await startupGate.WaitAsync();
         try
         {
+            if (TrayConnection is { } connection)
+            {
+                try
+                {
+                    await connection.SendAsync(new("activate", id, Mode: mode));
+                    if (mode == PluginActivation.Mode.Removed) NativePluginPage.ReleaseModule(id);
+                }
+                finally { RefreshCatalog(startupGate); }
+                return;
+            }
             if (mode is PluginActivation.Mode.Disabled or PluginActivation.Mode.Removed)
             {
                 await ChangeWorkerAsync(id, async () =>
@@ -126,8 +164,8 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
                     try
                     {
                         await Task.Run(() => store.UninstallAsync(id, preserveData: true));
-                        NativePluginPage.ReleaseModule(id);
-                        _catalog = MakeCatalog(profile, packages, Signers(fingerprint, previousSigners), startupGate);
+                        if (!trayOwner) NativePluginPage.ReleaseModule(id);
+                        RefreshCatalog(startupGate);
                     }
                     catch { PluginActivation.Save(id, previous); throw; }
                 });
@@ -147,6 +185,14 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
         var plugins = await Task.WhenAll(sources.Where(source => PluginActivation.Enabled(source.Candidate.Definition.Id) && include?.Invoke(source.Candidate.Definition) != false)
             .Select(source => source.Registration.Value)).ConfigureAwait(false);
         return (store, plugins);
+    }
+
+    public async Task<(PluginStore Store, InstalledPackage? Plugin)> ResolveWorkerAsync(string id, CancellationToken token)
+    {
+        var (store, sources, _) = await _catalog.Value.WaitAsync(token).ConfigureAwait(false);
+        var source = sources.FirstOrDefault(item => item.Candidate.Definition.Id == id);
+        return (store, source is not null && PluginActivation.Enabled(id)
+            ? await source.PrepareWorkerAsync(token).ConfigureAwait(false) : null);
     }
 
     public async Task<(PluginStore Store, InstalledPackage[] Plugins)> DiscoverManifestsAsync()
@@ -185,25 +231,57 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
     }
 
     private readonly object _efficiencyGate = new();
-    private readonly List<(string Id, WeakReference<Process> Process)> _workers = [];
+    private sealed class ProcessDemand(string id, Process process, bool background)
+    {
+        public string Id { get; } = id;
+        public WeakReference<Process> Process { get; } = new(process);
+        public bool Background { get; set; } = background;
+    }
+
+    private readonly List<ProcessDemand> _workers = [];
     private bool _efficiencyMode;
 
     public void SetEfficiencyMode(bool enabled)
     {
+        if (TrayConnection is { } connection)
+        {
+            _ = SendEfficiencyAsync(connection, enabled);
+            return;
+        }
         lock (_efficiencyGate)
         {
             _efficiencyMode = enabled;
-            _workers.RemoveAll(worker => !worker.Process.TryGetTarget(out var process) || !ApplyEfficiency(process, enabled));
+            _workers.RemoveAll(worker => !worker.Process.TryGetTarget(out var process) || !ApplyEfficiency(process, enabled && worker.Background));
         }
     }
 
-    private void ConfigureProcess(string id, Process process)
+    private static async Task SendEfficiencyAsync(TrayPluginConnection connection, bool enabled)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        try { await connection.SendAsync(new("efficiency", Enabled: enabled), deadline.Token).ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException)
+        { Trace.WriteLine(error); }
+    }
+
+    private void ConfigureProcess(string id, Process process, bool background)
     {
         lock (_efficiencyGate)
         {
             _workers.RemoveAll(worker => !worker.Process.TryGetTarget(out var active) || !IsLive(active));
-            if (ApplyEfficiency(process, _efficiencyMode)) _workers.Add((id, new(process)));
+            if (ApplyEfficiency(process, _efficiencyMode && background)) _workers.Add(new(id, process, background));
         }
+    }
+
+    private void UpdateProcessDemand(string id, bool background)
+    {
+        lock (_efficiencyGate)
+            foreach (var worker in _workers)
+            {
+                if (worker.Id != id || worker.Background == background || !worker.Process.TryGetTarget(out var process))
+                    continue;
+                worker.Background = background;
+                ApplyEfficiency(process, _efficiencyMode && background);
+            }
     }
 
     private static bool IsLive(Process process)
@@ -223,12 +301,14 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
 
     public async Task ReadServiceAsync(ServiceRequirement requirement,
         Action<IReadOnlyDictionary<string, JsonElement>, TimeSpan> display, CancellationToken token, TimeSpan? interval = null,
-        IReadOnlyCollection<string>? optionalReadouts = null, bool pageHandoff = false)
+        IReadOnlyCollection<string>? optionalReadouts = null, bool pageHandoff = false,
+        Func<IReadOnlyDictionary<string, JsonElement>, int, TimeSpan?>? initialRetry = null)
     {
+        long opened = Stopwatch.GetTimestamp();
         var (store, sources, _) = await _catalog.Value.WaitAsync(token);
         var service = ServiceCatalog.Resolve(requirement, sources.Where(source => PluginActivation.Enabled(source.Candidate.Definition.Id)).Select(source => source.Candidate));
         if (service is null) throw new InvalidDataException("service.required-provider-missing");
-        var plugin = await sources.Single(item => item.Candidate.Definition.Id == service.ProviderId).Registration.Value.WaitAsync(token);
+        var plugin = await sources.Single(item => item.Candidate.Definition.Id == service.ProviderId).PrepareWorkerAsync(token);
         var exposed = service.CapabilityIds.ToHashSet(StringComparer.Ordinal);
         if (optionalReadouts is not null)
             foreach (var capability in plugin.Definition.Capabilities)
@@ -238,7 +318,9 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
             await using var worker = await LeaseWorkerAsync(store, plugin, token, pageHandoff: pageHandoff);
             var session = worker.Session;
             using var timer = new PeriodicTimer(interval ?? TimeSpan.FromSeconds(1));
-            do
+            bool initial = true;
+            int attempts = 0;
+            while (true)
             {
                 token.ThrowIfCancellationRequested();
                 long started = Stopwatch.GetTimestamp();
@@ -246,10 +328,23 @@ internal sealed partial class PluginLab(string profile, string[] packages, strin
                 var reply = await session.ReadAsync(token: token);
                 var elapsed = Stopwatch.GetElapsedTime(started);
                 token.ThrowIfCancellationRequested();
-                display(reply.Values!.Where(pair => exposed.Contains(pair.Key))
-                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal), elapsed);
+                var values = reply.Values!.Where(pair => exposed.Contains(pair.Key))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                display(values, elapsed);
+                if (initial)
+                {
+                    initial = false;
+                    PluginSession.RecordStartupMilestone(plugin.Definition.Id, false, "service-first-usable", opened);
+                }
+                if (initialRetry?.Invoke(values, attempts) is { } delay)
+                {
+                    attempts++;
+                    await Task.Delay(delay, token);
+                    continue;
+                }
+                initialRetry = null;
+                if (!await timer.WaitForNextTickAsync(token)) break;
             }
-            while (await timer.WaitForNextTickAsync(token));
         }, token);
     }
 

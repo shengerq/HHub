@@ -13,7 +13,7 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
         [(NamedSelector, "device.configurations"), ("keyboard.profile", "keyboard.profiles"),
          ("mouse.onboard.active", "mouse.onboard.slots")];
 
-    internal sealed record Options(SceneConfiguration[] Configurations, bool CanCapture, string? Notice);
+    internal sealed record Options(SceneConfiguration[] Configurations, bool CanCapture, string? Notice, SceneConfiguration? Active = null);
 
     private static bool SupportsCapture(PluginDefinition definition) =>
         SupportsNamedSave(definition) || definition.Capabilities.Any(CanCapture);
@@ -56,16 +56,25 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
     {
         var (store, plugin) = await ResolveAsync(provider, token);
         if (!CanConfigure(plugin.Definition)) return new([], false, null);
-        var configurations = store.ListPresets(provider, target)
-            .Select(preset => new SceneConfiguration(preset.Name, PresetId: preset.PresetId)).ToList();
+        var presets = store.ListPresets(provider, target);
+        var configurations = presets.Select(preset => new SceneConfiguration(preset.Name, PresetId: preset.PresetId)).ToList();
         string? notice = null;
-        if (Selectors.Any(ids => SupportsSelector(plugin.Definition, ids)))
+        SceneConfiguration? active = null;
+        if (presets.Length != 0 || HasDeviceSelector(plugin.Definition))
         {
             try
             {
                 await WithDeviceAsync(store, plugin, target, (_, values) =>
                 {
-                    configurations.AddRange(ReadSelectors(plugin.Definition, values).Select(item => item.Configuration));
+                    var selectors = ReadSelectors(plugin.Definition, values).ToArray();
+                    configurations.AddRange(selectors.Select(item => item.Configuration));
+                    var matchingPresets = presets.Where(preset => preset.Values.Count > 0 && preset.Values.All(pair =>
+                        values.TryGetValue(pair.Key, out var current) && JsonElement.DeepEquals(current, pair.Value))).Take(2).ToArray();
+                    active = matchingPresets is [var matching]
+                        ? new SceneConfiguration(matching.Name, PresetId: matching.PresetId)
+                        : selectors.FirstOrDefault(item => values.TryGetValue(item.Configuration.Selector!, out var current)
+                            && current.ValueKind == JsonValueKind.Array && current.GetArrayLength() == 1
+                            && current[0].TryGetInt32(out int index) && index == item.Index).Configuration;
                     return Task.CompletedTask;
                 }, token);
             }
@@ -75,7 +84,7 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
                 notice = "暂时无法读取插件配置。";
             }
         }
-        return new(configurations.ToArray(), CanSaveFromMenu(plugin.Definition), notice);
+        return new(configurations.ToArray(), CanSaveFromMenu(plugin.Definition), notice, active);
     }
 
     public async Task<SceneConfiguration> CaptureAsync(string provider, string target, string name, CancellationToken token)
@@ -88,7 +97,7 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
     }
 
     internal static async Task<SceneConfiguration> CaptureAsync(PluginStore store, InstalledPackage plugin,
-        PluginSession session, string target, string name, IReadOnlyDictionary<string, JsonElement> values, CancellationToken token)
+        IPluginSession session, string target, string name, IReadOnlyDictionary<string, JsonElement> values, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (SupportsNamedSave(plugin.Definition))
@@ -108,6 +117,9 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
                 && (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 0))
             .ToDictionary(capability => capability.Id, capability => values[capability.Id]);
         if (snapshot.Count == 0) throw new InvalidDataException("preset.no-readable-settings");
+        if (OnboardSelector(plugin.Definition) is { } selector && values.TryGetValue(selector, out var active)
+            && active.ValueKind == JsonValueKind.Array && active.GetArrayLength() == 1)
+            snapshot.Add(selector, active);
         store.SavePreset(new(1, plugin.Definition.Id, name, snapshot, id, target));
         return new(name, PresetId: id);
     }
@@ -120,15 +132,37 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
     }
 
     internal static async Task<IReadOnlyDictionary<string, JsonElement>> ApplyAsync(PluginStore store, InstalledPackage plugin,
-        PluginSession session, string target, SceneConfiguration configuration, IReadOnlyDictionary<string, JsonElement> values)
+        IPluginSession session, string target, SceneConfiguration configuration, IReadOnlyDictionary<string, JsonElement> values)
     {
         if (configuration.PresetId is { } id)
         {
             var preset = store.LoadPreset(plugin.Definition.Id, id, target) ?? throw new InvalidDataException("preset.not-found");
-            var changed = preset.Values.Where(pair => !values.TryGetValue(pair.Key, out var current)
-                    || !JsonElement.DeepEquals(pair.Value, current))
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-            return changed.Count == 0 ? values : RequireValues(await session.ApplyPresetAsync(preset with { Values = changed }, target));
+            string? selector = OnboardSelector(plugin.Definition);
+            if (selector is null || !preset.Values.TryGetValue(selector, out var selectedSlot))
+                return await ApplyPresetValuesAsync(session, target, preset, values);
+
+            if (!values.TryGetValue(selector, out var previousSlot) || previousSlot.ValueKind != JsonValueKind.Array
+                || previousSlot.GetArrayLength() != 1)
+                throw new InvalidDataException("preset.onboard-slot-unavailable");
+            if (JsonElement.DeepEquals(previousSlot, selectedSlot))
+                return await ApplyPresetValuesAsync(session, target, preset, values);
+
+            // Slot-scoped settings must be compared against the destination slot.
+            var slotValues = RequireValues(await session.SetAsync(selector, selectedSlot, target));
+            try { return await ApplyPresetValuesAsync(session, target, preset, slotValues); }
+            catch (Exception error) when (IsDeviceError(error))
+            {
+                try
+                {
+                    await session.ReadAsync(target);
+                    RequireValues(await session.SetAsync(selector, previousSlot, target));
+                }
+                catch (Exception restoreError) when (IsDeviceError(restoreError))
+                {
+                    throw new IOException("preset.onboard-restore-failed", new AggregateException(error, restoreError));
+                }
+                throw;
+            }
         }
         foreach (var item in ReadSelectors(plugin.Definition, values))
         {
@@ -140,6 +174,19 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
         throw new InvalidDataException("preset.not-found");
     }
 
+    private static async Task<IReadOnlyDictionary<string, JsonElement>> ApplyPresetValuesAsync(IPluginSession session, string target,
+        PresetDocument preset, IReadOnlyDictionary<string, JsonElement> values)
+    {
+        var changed = preset.Values.Where(pair => !values.TryGetValue(pair.Key, out var current)
+                || !JsonElement.DeepEquals(pair.Value, current))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        return changed.Count == 0 ? values : RequireValues(await session.ApplyPresetAsync(preset with { Values = changed }, target));
+    }
+
+    private static string? OnboardSelector(PluginDefinition definition) =>
+        Selectors.Skip(1).Where(ids => SupportsSelector(definition, ids))
+            .Select(ids => ids.Selector).FirstOrDefault();
+
     private async Task<(PluginStore Store, InstalledPackage Plugin)> ResolveAsync(string provider, CancellationToken token)
     {
         if (lab is null) throw new InvalidDataException("plugin.not-installed");
@@ -149,7 +196,7 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
     }
 
     private async Task WithDeviceAsync(PluginStore store, InstalledPackage plugin, string target,
-        Func<PluginSession, Dictionary<string, JsonElement>, Task> action, CancellationToken token)
+        Func<IPluginSession, Dictionary<string, JsonElement>, Task> action, CancellationToken token)
     {
         await lab!.RunPageAsync(plugin, async () =>
         {

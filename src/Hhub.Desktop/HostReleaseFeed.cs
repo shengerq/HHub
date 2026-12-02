@@ -30,7 +30,9 @@ internal static class HostReleaseFeed
         public DateTimeOffset RetryAt { get; } = retryAt;
     }
 
-    public sealed record Release(string Tag, string Notes, long Size, long AssetId, string Digest, bool Installer = false);
+    public sealed record ReleaseNotes(string Tag, string Text);
+    public sealed record Release(string Tag, string Notes, long Size, long AssetId, string Digest, bool Installer = false,
+        ReleaseNotes[]? Changes = null);
 
     public static async Task<Release?> CheckAsync(string channel, CancellationToken cancellationToken)
     {
@@ -138,18 +140,32 @@ internal static class HostReleaseFeed
                     || !size.TryGetInt64(out long bytes) || bytes is <= 0 or > 536870912
                     || !asset.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number
                     || !id.TryGetInt64(out long assetId) || assetId <= 0) continue;
-                string notes = Text(release, "body") ?? "";
                 string? digest = Text(asset, "digest");
                 if (digest is not { Length: 71 } || !digest.StartsWith("sha256:", StringComparison.Ordinal)
                     || !digest.AsSpan(7).ToArray().All(Uri.IsHexDigit)) continue;
-                notes = Regex.Replace(notes, @"(?:https?://|www\.|github\.com/)[^\s<>]+", "", RegexOptions.IgnoreCase)
-                    .Replace(Repository, "HHub", StringComparison.OrdinalIgnoreCase).Trim();
-                newest = new(tag, notes.Length > 8000 ? notes[..8000] + "…" : notes, bytes, assetId, digest[7..], name == installerName);
+                newest = new(tag, ReadNotes(release), bytes, assetId, digest[7..], name == installerName);
                 newestVersion = version;
                 break;
             }
         }
-        return newest;
+        if (newest is null) return null;
+        var changes = new List<((Version Number, bool Stable, int Preview) Version, ReleaseNotes Notes)>();
+        foreach (var release in releases.EnumerateArray())
+        {
+            if (release.ValueKind != JsonValueKind.Object || Flag(release, "draft") || Text(release, "tag_name") is not { } tag
+                || !TryVersion(tag, out var version) || !includePreview && (Flag(release, "prerelease") || !version.Stable)
+                || version.CompareTo(installed) <= 0 || version.CompareTo(newestVersion) > 0) continue;
+            changes.Add((version, new(tag, ReadNotes(release))));
+        }
+        return newest with { Changes = changes.OrderByDescending(change => change.Version).DistinctBy(change => change.Version)
+            .Select(change => change.Notes).ToArray() };
+    }
+
+    private static string ReadNotes(JsonElement release)
+    {
+        string notes = Regex.Replace(Text(release, "body") ?? "", @"(?:https?://|www\.|github\.com/)[^\s<>]+", "", RegexOptions.IgnoreCase)
+            .Replace(Repository, "HHub", StringComparison.OrdinalIgnoreCase).Trim();
+        return notes.Length > 8000 ? notes[..8000] + "…" : notes;
     }
 
     private static string? Text(JsonElement data, string property) => data.TryGetProperty(property, out var value)

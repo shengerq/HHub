@@ -68,7 +68,7 @@ if (-not $CompilerPath) {
 }
 if (-not $CompilerPath -or -not (Test-Path $CompilerPath)) { throw '未找到 Inno Setup 6 编译器（ISCC.exe）。' }
 
-foreach ($required in 'Hhub.exe', 'Hhub.Desktop.dll', 'Hhub.Tray.Native.dll', 'Assets\Hhub.ico', 'dotnet\host') {
+foreach ($required in 'Hhub.exe', 'Hhub.Desktop.dll', 'Assets\Hhub.ico', 'dotnet\host') {
     if (-not (Test-Path (Join-Path $PayloadDirectory $required))) {
         throw "主体包不完整，缺少 $required：$PayloadDirectory"
     }

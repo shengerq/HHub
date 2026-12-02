@@ -56,25 +56,32 @@
                 <Setter Property="Height" Value="1" />
                 <Setter Property="IsHitTestVisible" Value="False" />
             </Style>
+            <Style x:Key="LibraryAddressDisplayStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Padding" Value="11,4" />
+            </Style>
+            <Style x:Key="LibraryAddressInputStyle" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
             <Style x:Key="DashboardDetailStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="TextWrapping" Value="NoWrap" />
                 <Setter Property="TextTrimming" Value="None" />
             </Style>
             <DataTemplate x:Key="PluginLibraryRowTemplate">
-                <Border Style="{StaticResource DashboardCardStyle}" MinHeight="52" Padding="16,6">
-                    <Grid ColumnSpacing="16">
+                <Border Style="{StaticResource DashboardCardStyle}" Padding="12,8">
+                    <Grid ColumnSpacing="12" MinHeight="40">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="3" VerticalAlignment="Center">
-                            <TextBlock x:Name="PluginName" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="Version" Style="{StaticResource DashboardDetailStyle}" />
-                        </StackPanel>
+                        <Border x:Name="PluginName" VerticalAlignment="Center" />
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button x:Name="Download" MinWidth="64" Style="{StaticResource AccentButtonStyle}" />
-                            <Button x:Name="Details" MinWidth="64" Content="详情" />
+                            <Button x:Name="Details" Content="详情" Style="{StaticResource SubtleButtonStyle}" />
+                            <Button x:Name="Download" Style="{StaticResource AccentButtonStyle}" />
                         </StackPanel>
                     </Grid>
                 </Border>

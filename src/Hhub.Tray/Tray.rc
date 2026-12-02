@@ -1,5 +1,9 @@
 1 ICON "../Hhub.App/Assets/Hhub.ico"
 
+#ifdef HHUB_UNIFIED_EXE
+1 24 "Hhub.WinUI.manifest"
+#endif
+
 #ifndef HHUB_FILE_VERSION
 #define HHUB_FILE_VERSION 0,0,0,0
 #endif
@@ -25,7 +29,11 @@ BEGIN
             VALUE "FileVersion", HHUB_VERSION_TEXT(HHUB_PRODUCT_VERSION)
             VALUE "ProductVersion", HHUB_VERSION_TEXT(HHUB_PRODUCT_VERSION)
             VALUE "ProductName", "HHub\0"
+#ifdef HHUB_UNIFIED_EXE
+            VALUE "OriginalFilename", "Hhub.exe\0"
+#else
             VALUE "OriginalFilename", "Hhub.Tray.exe\0"
+#endif
         END
     END
     BLOCK "VarFileInfo"

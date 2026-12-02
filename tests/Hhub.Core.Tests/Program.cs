@@ -262,6 +262,12 @@ var diskValues = new Dictionary<string, JsonElement> { ["storage.disks"] = JsonS
 var diskReadings = MonitoringData.Disks(diskValues);
 Check(diskReadings.Count == 2 && diskReadings[0].Id != diskReadings[1].Id && diskReadings[0].Temperature == 38, "multiple physical disks retain independent identity and temperature");
 Check(diskReadings[1].Temperature is null && MonitoringData.Disks(new Dictionary<string, JsonElement>()).Count == 0, "missing disk temperature and old monitor snapshots remain unavailable");
+var monitorDisks = new Dictionary<string, JsonElement> { ["storage.disks"] = JsonSerializer.SerializeToElement(new[]
+    { new { name = "Disk A", total = 512, temperature = new[] { 38 } }, new { name = "Disk B", total = 1024, temperature = Array.Empty<int>() } }) };
+var currentDisks = MonitoringData.Disks(monitorDisks);
+Check(currentDisks.Count == 2 && currentDisks[0].Id != currentDisks[1].Id
+    && currentDisks[0].Temperature == 38 && currentDisks[1].Temperature is null,
+    "the current monitor's id-less disks support optional temperature samples");
 
 var oldDiskData = new Dictionary<string, JsonElement> { ["storage.volumes"] = JsonSerializer.SerializeToElement(new[] { new { id = "C:", name = "C:", total = 256 }, new { id = "D:", name = "D:", total = 512 } }) };
 var oldDisks = MonitoringData.Disks(oldDiskData);

@@ -5,6 +5,20 @@ namespace Hhub.Desktop.Pages;
 
 internal static class MonitorStatus
 {
+    internal static TimeSpan? InitialRetry(IReadOnlyDictionary<string, JsonElement> values, int attempt)
+    {
+        if (attempt >= 2) return null;
+        bool MissingArray(string name) => values.GetValueOrDefault(name) is { ValueKind: JsonValueKind.Array } value
+            && value.GetArrayLength() == 0;
+        bool hasGpu = values.GetValueOrDefault(HomeMonitor.GpuName) is { ValueKind: JsonValueKind.String } gpu
+            && !string.IsNullOrWhiteSpace(gpu.GetString());
+        return MissingArray(HomeMonitor.CpuLoad) || MissingArray(HomeMonitor.GpuMemoryTotal)
+            || hasGpu && MissingArray(HomeMonitor.GpuMemoryUsed)
+            || values.GetValueOrDefault(HomeMonitor.MemoryModel) is { ValueKind: JsonValueKind.String } memory
+                && string.IsNullOrWhiteSpace(memory.GetString())
+            ? TimeSpan.FromMilliseconds(attempt == 0 ? 240 : 330) : null;
+    }
+
     internal static string? Authorization(IReadOnlyDictionary<string, JsonElement> values) =>
         values.GetValueOrDefault(HomeMonitor.AuthorizationStatus) is { ValueKind: JsonValueKind.String } value
             ? value.GetString() : null;

@@ -19,14 +19,10 @@ internal static class PluginActivation
         { System.Diagnostics.Trace.WriteLine(error); return Mode.Default; }
     }
     public static void Save(string id, Mode mode) => Storage.Save(id + ".json", mode);
-    private static UserPreferences? _defaults;
+    public static Mode Effective(string id) => Effective(Read(id));
 
-    public static void SyncDefaults(UserPreferences preferences) => Volatile.Write(ref _defaults, preferences);
+    public static Mode Effective(Mode configured) => configured != Mode.Default ? configured
+        : PluginPreferences.ReadDefaultPluginMode() == "disabled" ? Mode.Disabled : Mode.OnDemand;
 
-    public static bool Enabled(string id) => Read(id) switch
-    {
-        Mode.OnDemand or Mode.LongRunning => true,
-        Mode.Disabled or Mode.Removed => false,
-        _ => PluginPolicies.UnifiedMode((Volatile.Read(ref _defaults) ?? PluginPreferences.Load()).DefaultPluginMode) != "disabled"
-    };
+    public static bool Enabled(string id) => Effective(id) is Mode.OnDemand or Mode.LongRunning;
 }

@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Hhub.Desktop.Pages;
 
-internal sealed class DeviceManagementPage : StackPanel
+internal sealed class DeviceManagementPage : StackPanel, IDesktopPage
 {
     private readonly PeripheralInventory _inventory;
     private readonly Action _back;
@@ -65,7 +65,7 @@ internal sealed class DeviceManagementPage : StackPanel
     {
         if (width <= 0) return;
         double inset = PageLayout.HorizontalInset(width);
-        Margin = new Thickness(inset, 0, inset, PageLayout.Inset.Bottom);
+        Margin = PageLayout.ContentInset(inset);
         Width = PageLayout.ContentWidth(width);
     }
 

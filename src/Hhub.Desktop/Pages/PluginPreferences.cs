@@ -6,8 +6,11 @@ internal sealed record DeviceDisplayOptions(bool HomeDetails = true, bool TrayBa
 
 internal static class PluginPreferences
 {
-    public static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hhub-Rebuild");
+    private static readonly string? ValidationRoot = Environment.GetEnvironmentVariable("HHUB_VALIDATION_ROOT");
+    public static bool Isolated => !string.IsNullOrEmpty(ValidationRoot);
+    public static readonly string Root = Isolated
+        ? Path.IsPathFullyQualified(ValidationRoot!) ? Path.GetFullPath(ValidationRoot!) : throw new InvalidDataException("Invalid validation profile.")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hhub-Rebuild");
     private const string FileName = "preferences.json";
     private const string StartupProfileFile = "startup-profile.json";
     public static readonly int[] StartupDelays = [0, 5];
@@ -33,6 +36,28 @@ internal static class PluginPreferences
     }
 
     public static void Save(UserPreferences preferences) => new AppStorage(Root).Save(FileName, preferences);
+
+    private static string _lastDefaultPluginMode = "onDemand";
+
+    internal static string ReadDefaultPluginMode()
+    {
+        try
+        {
+            using var input = File.Open(Path.Combine(Root, FileName), FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var preferences = System.Text.Json.JsonSerializer.Deserialize<UserPreferences>(input, JsonFormat.Options);
+            string mode = PluginPolicies.UnifiedMode(preferences?.DefaultPluginMode);
+            Volatile.Write(ref _lastDefaultPluginMode, mode);
+            return mode;
+        }
+        catch (FileNotFoundException) { return "onDemand"; }
+        catch (DirectoryNotFoundException) { return "onDemand"; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            System.Diagnostics.Trace.WriteLine(error);
+            return Volatile.Read(ref _lastDefaultPluginMode);
+        }
+    }
 
     private const string DeviceDisplayFile = "device-display.json";
 
@@ -86,7 +111,7 @@ internal static class PluginPreferences
     }
 
     public static bool IsStartupEnabled(string tray, UserPreferences preferences) =>
-        Startup(preferences, StartupDelay(preferences)).IsEnabled(StartupExecutable(tray)) || IsLegacyStartupEnabled(tray, preferences);
+        !Isolated && (Startup(preferences, StartupDelay(preferences)).IsEnabled(StartupExecutable(tray)) || IsLegacyStartupEnabled(tray, preferences));
 
     public static void MigrateStartup(string tray, UserPreferences preferences)
     {
@@ -96,10 +121,11 @@ internal static class PluginPreferences
 
     public static void SetStartup(string tray, UserPreferences preferences, bool enabled)
     {
+        if (Isolated) return;
         if (enabled)
         {
             var arguments = Environment.GetCommandLineArgs()[1..];
-            if (arguments is ["--from-tray", _, .. var rest]) arguments = rest;
+            if (arguments is ["--from-tray", _, _, .. var rest]) arguments = rest;
             if (!HostInstallation.IsInstalled && arguments is not ["--startup-profile"])
                 new AppStorage(Root).Save(StartupProfileFile, arguments is ["--plugin-lab", ..] ? arguments : []);
         }

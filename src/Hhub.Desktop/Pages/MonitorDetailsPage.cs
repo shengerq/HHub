@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Hhub.Desktop.Pages;
 
-internal sealed class MonitorDetailsPage : StackPanel
+internal sealed class MonitorDetailsPage : StackPanel, IDesktopPage
 {
     private static readonly int[] Intervals = [1, 2, 5, 10];
     private static readonly (string Name, string[] Fields)[] Groups =
@@ -35,7 +35,7 @@ internal sealed class MonitorDetailsPage : StackPanel
     private readonly Dictionary<string, TextBlock> _readouts = new(StringComparer.Ordinal);
     private IReadOnlyDictionary<string, JsonElement> _values = new Dictionary<string, JsonElement>();
     private InstalledPackage? _plugin;
-    private PluginSession? _session;
+    private IPluginSession? _session;
     private HashSet<string> _offered = new(StringComparer.Ordinal);
     private string? _driverDownloadLabel;
     private CancellationTokenSource? _load;
@@ -46,10 +46,13 @@ internal sealed class MonitorDetailsPage : StackPanel
     private bool _authorizationError;
     private bool _closed;
 
-    public MonitorDetailsPage(PluginLab lab, Action back, string? provider = null)
+    public int SelectedTab => _selectedGroup;
+
+    public MonitorDetailsPage(PluginLab lab, Action back, string? provider = null, int initialTab = 0)
     {
         _lab = lab;
         _provider = provider;
+        _selectedGroup = Math.Clamp(initialTab, 0, Groups.Length - 1);
         HorizontalAlignment = HorizontalAlignment.Center;
         Margin = PageLayout.Inset;
         Spacing = 10;
@@ -105,7 +108,7 @@ internal sealed class MonitorDetailsPage : StackPanel
     {
         if (width <= 0) return;
         double inset = PageLayout.HorizontalInset(width);
-        Margin = new(inset, 0, inset, PageLayout.Inset.Bottom);
+        Margin = PageLayout.ContentInset(inset);
         Width = PageLayout.ContentWidth(width);
         bool narrow = Width < 650;
         Grid.SetRow(_actions, narrow ? 1 : 0);
@@ -189,7 +192,9 @@ internal sealed class MonitorDetailsPage : StackPanel
                 try
                 {
                     bool useCached = session.Values.Count != 0;
-                    do
+                    int initialAttempt = 0;
+                    bool initial = true;
+                    while (true)
                     {
                         load.Token.ThrowIfCancellationRequested();
                         var values = useCached ? session.Values : (await session.ReadAsync(token: load.Token)).Values!;
@@ -198,8 +203,15 @@ internal sealed class MonitorDetailsPage : StackPanel
                         _values = values;
                         UpdateReadouts();
                         UpdateAuthorization();
+                        if (initial && MonitorStatus.InitialRetry(values, initialAttempt) is { } delay)
+                        {
+                            initialAttempt++;
+                            await Task.Delay(delay, load.Token);
+                            continue;
+                        }
+                        initial = false;
+                        if (!await timer.WaitForNextTickAsync(load.Token)) break;
                     }
-                    while (await timer.WaitForNextTickAsync(load.Token));
                 }
                 finally
                 {

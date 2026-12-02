@@ -8,17 +8,16 @@ using HardwareDisplayName = Hhub.Core.HardwareDisplayName;
 
 namespace Hhub.Desktop.Pages;
 
-internal sealed partial class SystemPage : Grid
+internal sealed partial class SystemPage : Grid, IDesktopPage
 {
-    private const double CompactDeviceCardHeight = 52;
-    private const double DeviceCardHeight = 67;
+    private const double DeviceCardHeight = 58;
     private const double FourColumnMonitorWidth = 760;
     private const double TwoColumnMonitorWidth = 340;
-    private const double CardGap = 8;
-    private const double HeadingHeight = 42;
+    private const double CardGap = 4;
+    private const double HeadingButtonHeight = 36;
     private const double MetricRowHeight = 20;
     private const double MonitorHeadingHeight = 46;
-    private readonly Grid _monitorCards;
+    private readonly Grid _monitorSections;
 
     private readonly PluginLab? _monitorLab;
     private readonly PeripheralInventory _inventory;
@@ -41,22 +40,24 @@ internal sealed partial class SystemPage : Grid
         _inventory = inventory;
         _openDevice = openDevice;
         _deviceSelected = deviceSelected;
+#if DEBUG
+        if (PeripheralInventory.IsLayoutPreviewEnabled) _deviceSelected = null;
+#endif
         Padding = PageLayout.Inset;
         HorizontalAlignment = HorizontalAlignment.Left;
         VerticalAlignment = VerticalAlignment.Top;
-        RowSpacing = 6;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var heading = new Grid { Height = HeadingHeight };
+        var heading = new Grid { Height = PageLayout.OverviewHeadingHeight };
         var system = new Button
         {
-            Content = PageLayout.HeadingText("系统"), IsEnabled = monitorLab is not null,
+            Content = PageLayout.CenteredHeadingText("系统"), IsEnabled = monitorLab is not null,
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(0), MinWidth = 0,
-            VerticalAlignment = VerticalAlignment.Stretch,
+            Height = HeadingButtonHeight, VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -72,17 +73,28 @@ internal sealed partial class SystemPage : Grid
         SetMonitorStatus(monitorLab is null ? "未连接系统监测插件。" : "");
         heading.Children.Add(_monitorStatus);
         Children.Add(heading);
-        _monitorCards = MonitorCards();
-        ArrangeMonitorCards(4);
-        SetRow(_monitorCards, 1);
-        Children.Add(_monitorCards);
-        var devicesHeading = new Grid { Height = HeadingHeight };
+        _monitorSections = MonitorSections();
+        ArrangeMonitorSections(4);
+        var monitorCard = new Border
+        {
+            Child = _monitorSections,
+            Style = ResourceStyle("DashboardCardStyle"),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, PageLayout.OverviewContentGap, 0, 0)
+        };
+        SetRow(monitorCard, 1);
+        Children.Add(monitorCard);
+        var devicesHeading = new Grid
+        {
+            Height = PageLayout.DeviceHeadingHeight,
+            Margin = new Thickness(0, PageLayout.DeviceHeadingGap, 0, 0)
+        };
         var devices = new Button
         {
-            Content = PageLayout.HeadingText("设备"),
+            Content = PageLayout.CenteredHeadingText("设备"),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(0), MinWidth = 0,
-            VerticalAlignment = VerticalAlignment.Stretch,
+            Height = HeadingButtonHeight, VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center,
             IsEnabled = openDevices is not null
@@ -93,6 +105,7 @@ internal sealed partial class SystemPage : Grid
         if (monitorLab is not null) _deviceStatus.Text = "正在发现…";
         else { _deviceStatus.Text = "未连接"; _deviceStatus.Visibility = Visibility.Visible; }
         AutomationProperties.SetLiveSetting(_deviceStatus, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _deviceStatus.RenderTransform = new TranslateTransform { Y = 4 };
         devicesHeading.Children.Add(_deviceStatus);
         SetRow(devicesHeading, 2);
         Children.Add(devicesHeading);
@@ -105,10 +118,11 @@ internal sealed partial class SystemPage : Grid
         BuildDeviceList();
         _deviceArea.Children.Add(_devicePreview);
         _deviceArea.Children.Add(_devices);
+        _deviceArea.Margin = new Thickness(0, PageLayout.DeviceHeadingGap, 0, 0);
         SetRow(_deviceArea, 3);
         Children.Add(_deviceArea);
         ArrangeDeviceArea(Width - Padding.Left - Padding.Right);
-        _inventory.Subscribe(ShowInventory);
+        _inventory.SubscribeForDeviceLayout(ShowInventory);
         _ = LoadServicesAsync();
     }
 
@@ -153,7 +167,8 @@ internal sealed partial class SystemPage : Grid
             {
                 SetMonitorStatus(MonitorStatus.Error(MonitorStatus.Authorization(values)));
                 ShowMonitorValues(values);
-            }, token, PluginPreferences.MonitorInterval(), [HomeMonitor.AuthorizationStatus], pageHandoff: true);
+            }, token, PluginPreferences.MonitorInterval(), [HomeMonitor.AuthorizationStatus], pageHandoff: true,
+                initialRetry: MonitorStatus.InitialRetry);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
@@ -177,7 +192,7 @@ internal sealed partial class SystemPage : Grid
     {
         if (width <= 0) return;
         double inset = PageLayout.WideInset(width);
-        Padding = new Thickness(inset, 0, inset, PageLayout.Inset.Bottom);
+        Padding = PageLayout.ContentInset(inset);
         Width = width;
         double contentWidth = Width - Padding.Left - Padding.Right;
         int columns = contentWidth switch
@@ -186,7 +201,7 @@ internal sealed partial class SystemPage : Grid
             >= TwoColumnMonitorWidth => 2,
             _ => 1
         };
-        ArrangeMonitorCards(columns);
+        ArrangeMonitorSections(columns);
         ArrangeDeviceArea(contentWidth);
         MinHeight = _showDevicePreview ? Math.Max(0, height) : 0;
     }
@@ -196,9 +211,9 @@ internal sealed partial class SystemPage : Grid
     private readonly (TextBlock Name, TextBlock Value)[] _volumes =
         [(new TextBlock(), new TextBlock()), (new TextBlock(), new TextBlock())];
 
-    private Grid MonitorCards()
+    private Grid MonitorSections()
     {
-        var grid = new Grid { ColumnSpacing = CardGap, RowSpacing = CardGap };
+        var grid = new Grid();
         grid.Children.Add(MonitorGroup("CPU", ("利用率", HomeMonitor.CpuLoad),
             ("核心 / 线程", HomeMonitor.CpuCores), ("核心频率", HomeMonitor.CpuClock),
             ("功耗", HomeMonitor.CpuPower), ("温度", HomeMonitor.CpuTemperature)));
@@ -227,7 +242,7 @@ internal sealed partial class SystemPage : Grid
             value.Text = "—";
             connectivity.Children.Add(MetricRow(name, value));
         }
-        grid.Children.Add(Card(connectivity));
+        grid.Children.Add(MonitorSection(connectivity));
         return grid;
     }
 
@@ -247,7 +262,7 @@ internal sealed partial class SystemPage : Grid
             _monitorValues.Add(id, value);
             content.Children.Add(MetricRow(label, value));
         }
-        return Card(content);
+        return MonitorSection(content);
     }
 
     private Grid MonitorHeader(string label, string? key = null)
@@ -372,20 +387,24 @@ internal sealed partial class SystemPage : Grid
             }
         }
     }
-    private void ArrangeMonitorCards(int columns)
+    private void ArrangeMonitorSections(int columns)
     {
         if (_monitorColumns == columns) return;
         _monitorColumns = columns;
-        _monitorCards.ColumnDefinitions.Clear();
-        _monitorCards.RowDefinitions.Clear();
-        for (int i = 0; i < columns; i++) _monitorCards.ColumnDefinitions.Add(new ColumnDefinition());
-        for (int i = 0; i * columns < _monitorCards.Children.Count; i++)
-            _monitorCards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        for (int i = 0; i < _monitorCards.Children.Count; i++)
+        _monitorSections.ColumnDefinitions.Clear();
+        _monitorSections.RowDefinitions.Clear();
+        for (int i = 0; i < columns; i++) _monitorSections.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i * columns < _monitorSections.Children.Count; i++)
+            _monitorSections.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < _monitorSections.Children.Count; i++)
         {
-            var card = (Border)_monitorCards.Children[i];
-            SetColumn(card, i % columns);
-            SetRow(card, i / columns);
+            var section = (Border)_monitorSections.Children[i];
+            int column = i % columns;
+            SetColumn(section, column);
+            SetRow(section, i / columns);
+            section.BorderThickness = new Thickness(0, 0,
+                column < columns - 1 ? 1 : 0,
+                i + columns < _monitorSections.Children.Count ? 1 : 0);
         }
     }
 
@@ -450,7 +469,7 @@ internal sealed partial class SystemPage : Grid
             if (!cards.TryGetValue(device.Id, out var item))
             {
                 item = new ListBoxItem { Tag = device.Id, Style = ResourceStyle("DeviceChoiceStyle"),
-                    Height = _showDevicePreview ? DeviceCardHeight : CompactDeviceCardHeight };
+                    Height = DeviceCardHeight };
                 item.DoubleTapped += (sender, args) =>
                 {
                     if (sender is not ListBoxItem { Content: Grid { Tag: ConnectedPeripheral candidate } }
@@ -494,7 +513,7 @@ internal sealed partial class SystemPage : Grid
                 item.Content = row;
                 RefreshBattery(item, row, device);
             }
-            item.Margin = new Thickness(0, 0, 0, index == devices.Length - 1 ? 0 : DeviceGap);
+            item.Margin = new Thickness(0, 0, 0, index == devices.Length - 1 ? 0 : PageLayout.DeviceRowGap);
         }
         int selectedIndex = Array.FindIndex(devices, device => device.Id == selected);
         _devices.SelectedIndex = selectedIndex >= 0 ? selectedIndex : devices.Length > 0 ? 0 : -1;
@@ -530,7 +549,12 @@ internal sealed partial class SystemPage : Grid
         IsHitTestVisible = false
     };
 
-    private static Border Card(UIElement content) => new() { Child = content, Style = ResourceStyle("DashboardCardStyle") };
+    private static Border MonitorSection(UIElement content) => new()
+    {
+        Child = content,
+        Padding = new Thickness(14, 12, 14, 12),
+        BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+    };
 
     private static Style ResourceStyle(string key) => (Style)Application.Current.Resources[key];
 
@@ -541,5 +565,4 @@ internal sealed partial class SystemPage : Grid
         FontFamily = new FontFamily("Segoe Fluent Icons")
     };
 
-    private const double DeviceGap = 2;
 }

@@ -14,6 +14,36 @@ internal sealed class PeripheralInventory(PluginLab? lab) : IDisposable
     private Snapshot? _current;
     public event Action<Snapshot>? Changed;
 
+#if DEBUG
+    internal static bool IsLayoutPreviewEnabled { get; } =
+        Environment.GetCommandLineArgs().Contains("--preview-devices", StringComparer.Ordinal);
+#endif
+
+    public void SubscribeForDeviceLayout(Action<Snapshot> display)
+    {
+#if DEBUG
+        if (IsLayoutPreviewEnabled)
+        {
+            display(new(
+                [
+                    new("preview:mouse", "雷柏 VT3S MAX（模拟）", "鼠标", "2.4G"),
+                    new("preview:keyboard", "ROG 魔导士 Ace HFX（模拟）", "键盘", "USB"),
+                    new("preview:headset", "无线耳机（模拟）", "耳机", "蓝牙"),
+                    new("preview:controller", "Xbox 无线手柄（模拟）", "手柄", "蓝牙"),
+                    new("preview:speaker", "桌面扬声器（模拟）", "扬声器", "USB")
+                ],
+                null, true, new Dictionary<string, Peripherals.BatteryReading>
+                {
+                    ["preview:mouse"] = new(76, false),
+                    ["preview:headset"] = new(94, true),
+                    ["preview:controller"] = new(48, false)
+                }));
+            return;
+        }
+#endif
+        Subscribe(display);
+    }
+
     public void Subscribe(Action<Snapshot> display)
     {
         if (_disposed) return;

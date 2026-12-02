@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Hhub.Core;
 using Hhub.PluginContracts;
@@ -11,7 +12,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Hhub.Desktop.Pages;
 
-internal sealed class PluginsPage : StackPanel
+internal sealed class PluginsPage : StackPanel, IDesktopPage
 {
     private readonly ScrollViewer _viewport;
     private readonly PluginPreview? _preview;
@@ -23,7 +24,7 @@ internal sealed class PluginsPage : StackPanel
     private readonly string? _openPluginId;
     private readonly StackPanel _header = new() { Spacing = 6 };
     private readonly StackPanel _tabs = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
-    private readonly StackPanel _body = new() { Spacing = PageLayout.SettingsRowGap };
+    private readonly StackPanel _body = new() { Spacing = SettingsPage.SettingsCardGap };
     private readonly ToggleButton _manage = PageLayout.SecondaryTab("管理");
     private readonly ToggleButton _library = PageLayout.SecondaryTab("库");
     private CancellationTokenSource? _load;
@@ -37,11 +38,14 @@ internal sealed class PluginsPage : StackPanel
     private StackPanel? _titleControls;
     private Border? _deviceConfigurationSlot;
     private TextBlock? _liveTitle;
+    private DevicePluginSettings? _liveSettings;
+    private readonly int _initialTab;
+    private long _routeOpenedAt = Stopwatch.GetTimestamp();
     private readonly PeripheralInventory? _inventory;
 
     public PluginsPage(PluginPreview? preview, ScrollViewer viewport, PluginLab? lab = null,
         ConnectedPeripheral? device = null, Action? returnHome = null, Action<string>? openMonitor = null,
-        string? openPluginId = null, PeripheralInventory? inventory = null, string deviceParent = "首页")
+        string? openPluginId = null, PeripheralInventory? inventory = null, string deviceParent = "首页", int initialTab = 0)
     {
         _preview = preview;
         _viewport = viewport;
@@ -52,12 +56,15 @@ internal sealed class PluginsPage : StackPanel
         _openMonitor = openMonitor;
         _openPluginId = openPluginId;
         _inventory = inventory;
+        _initialTab = initialTab;
         Margin = PageLayout.Inset;
         HorizontalAlignment = HorizontalAlignment.Center;
         Spacing = 12;
 
         AutomationProperties.SetName(_tabs, "插件页面");
-        _manage.IsChecked = true;
+        bool library = device is null && openPluginId is null && initialTab == 1;
+        _manage.IsChecked = !library;
+        _library.IsChecked = library;
         _manage.Click += (_, _) => _ = SelectTabAsync(library: false);
         _library.Click += (_, _) => _ = SelectTabAsync(library: true);
         _tabs.Children.Add(_manage);
@@ -77,8 +84,8 @@ internal sealed class PluginsPage : StackPanel
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly HashSet<Action> _statusRows = [];
     public bool HasLivePage => _livePage is not null;
+    public int SelectedTab => _liveSettings?.SelectedTab ?? (_library.IsChecked == true ? 1 : 0);
     private CancellationTokenSource? _openingPlugin;
-    public bool IsShortcutPage(string id) => _openPluginId == id;
 
     private void RefreshStatusRows(object? sender, object args)
     {
@@ -106,8 +113,8 @@ internal sealed class PluginsPage : StackPanel
         if (width > 0)
         {
             double inset = PageLayout.WideInset(width);
-            Margin = new Thickness(inset, _nativeLayout ? 8 : 0, inset, PageLayout.Inset.Bottom);
-            Width = Math.Max(0, width - 2 * inset);
+            Margin = PageLayout.ContentInset(inset, _nativeLayout ? 8 : 0);
+            Width = Math.Max(0, width - Margin.Left - Margin.Right);
         }
     }
 
@@ -127,7 +134,7 @@ internal sealed class PluginsPage : StackPanel
             await OpenPluginByIdAsync(id);
             return;
         }
-        await ShowTabAsync(library: false);
+        await ShowTabAsync(library: SelectedTab == 1);
     }
 
     private async Task OpenPluginByIdAsync(string id)
@@ -245,8 +252,8 @@ internal sealed class PluginsPage : StackPanel
         var install = PageLayout.AccentButton("安装");
         var feedback = Detail("");
         feedback.Visibility = Visibility.Collapsed;
-        var info = new StackPanel { Spacing = 4 };
-        info.Children.Add(Detail("从文件安装插件 (.hhub)"));
+        var info = new StackPanel { Spacing = 2 };
+        info.Children.Add(new TextBlock { Text = "从文件安装插件 (.hhub)", TextWrapping = TextWrapping.Wrap });
         info.Children.Add(feedback);
         install.Click += async (_, _) =>
         {
@@ -277,24 +284,30 @@ internal sealed class PluginsPage : StackPanel
     private Border ManagedPluginRow(PluginLab lab, InstalledPackage plugin)
     {
         string id = plugin.Definition.Id;
-        var info = new StackPanel { Spacing = 4 };
-        info.Children.Add(LibraryInfoForLocal(plugin));
+        var info = LibraryInfoForLocal(plugin);
         var status = Detail("");
         status.Visibility = Visibility.Collapsed;
         var report = Detail("");
         report.Visibility = Visibility.Collapsed;
         info.Children.Add(status);
         info.Children.Add(report);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         var open = PageLayout.AccentButton("打开");
-        open.Width = 88;
-        var uninstall = new Button { Content = "卸载", Width = 72 };
-        var modes = new[] { PluginActivation.Mode.LongRunning, PluginActivation.Mode.OnDemand, PluginActivation.Mode.Disabled };
-        var mode = new ComboBox { ItemsSource = new[] { "长期运行", "按需启动", "禁用" }, Width = 132 };
+        var uninstall = PageLayout.AccentButton("卸载");
+        AutomationProperties.SetName(uninstall, $"卸载 {plugin.Definition.Name}");
+        var modes = new[] { PluginActivation.Mode.Default, PluginActivation.Mode.LongRunning, PluginActivation.Mode.OnDemand, PluginActivation.Mode.Disabled };
+        var mode = new ComboBox
+        {
+            ItemsSource = new[] { "跟随默认", "长期运行", "按需启动", "禁用" },
+            Width = SettingsPage.RefreshRateChoiceWidth,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         AutomationProperties.SetName(mode, $"{plugin.Definition.Name} 启动方式");
-        actions.Children.Add(mode);
-        actions.Children.Add(open);
-        actions.Children.Add(uninstall);
+        var activation = new Grid { Height = SettingsPage.SettingsControlSlotHeight, Children = { mode } };
+        var buttons = PluginActions(open, uninstall);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        actions.Children.Add(activation);
+        actions.Children.Add(buttons);
         bool applying = false;
         string? errorMessage = null;
         void Refresh()
@@ -302,12 +315,16 @@ internal sealed class PluginsPage : StackPanel
             if (applying || _closed) return;
             var activation = PluginActivation.Read(id);
             bool removed = activation == PluginActivation.Mode.Removed;
-            bool enabled = PluginActivation.Enabled(id);
+            var effective = PluginActivation.Effective(activation);
+            bool enabled = effective is PluginActivation.Mode.OnDemand or PluginActivation.Mode.LongRunning;
             applying = true;
             try
             {
-                int selection = removed ? -1 : activation == PluginActivation.Mode.Default
-                    ? enabled ? 1 : 2 : Array.IndexOf(modes, activation);
+                string inherited = activation != PluginActivation.Mode.Default ? "跟随默认"
+                    : enabled ? "跟随默认（按需）" : "跟随默认（禁用）";
+                if (mode.ItemsSource is string[] labels && labels[0] != inherited)
+                    mode.ItemsSource = new[] { inherited, "长期运行", "按需启动", "禁用" };
+                int selection = removed ? -1 : Array.IndexOf(modes, activation);
                 if (mode.SelectedIndex != selection) mode.SelectedIndex = selection;
                 mode.IsEnabled = !removed;
                 open.IsEnabled = (enabled && !PluginProtection.IsBlocked(plugin)) || removed;
@@ -357,6 +374,8 @@ internal sealed class PluginsPage : StackPanel
         };
         uninstall.Click += async (_, _) => await ChangeAsync(PluginActivation.Mode.Removed);
         var row = PluginRow(info, actions);
+        row.SizeChanged += (_, args) => actions.Orientation = args.NewSize.Width < 460
+            ? Orientation.Vertical : Orientation.Horizontal;
         row.Loaded += (_, _) =>
         {
             if (_closed || !_statusRows.Add(Refresh)) return;
@@ -372,8 +391,35 @@ internal sealed class PluginsPage : StackPanel
         return row;
     }
 
-    private static TextBlock LibraryInfoForLocal(InstalledPackage plugin) =>
-        new() { Text = $"{plugin.Definition.Name}  ·  {plugin.Definition.Version}", TextWrapping = TextWrapping.Wrap };
+    private static StackPanel LibraryInfoForLocal(InstalledPackage plugin) =>
+        PluginInfo(plugin.Definition.Name, plugin.Definition.Version);
+
+    private static StackPanel PluginInfo(string name, string version)
+    {
+        var info = new StackPanel { Spacing = 2 };
+        info.Children.Add(PluginName(name, version));
+        return info;
+    }
+
+    private static Grid PluginName(string name, string version)
+    {
+        var heading = new Grid { ColumnSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+        heading.ColumnDefinitions.Add(new ColumnDefinition());
+        heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+        heading.Children.Add(new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap });
+        var versionLabel = new TextBlock
+        {
+            Text = version,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+        ToolTipService.SetToolTip(versionLabel, version);
+        Grid.SetColumn(versionLabel, 1);
+        heading.Children.Add(versionLabel);
+        return heading;
+    }
 
     private void ShowLivePlugin(PluginStore store, InstalledPackage plugin)
     {
@@ -384,6 +430,8 @@ internal sealed class PluginsPage : StackPanel
             openMonitor(plugin.Definition.Id);
             return;
         }
+        double previousOffset = _viewport.VerticalOffset;
+        if (_device is null && _openPluginId is null) _routeOpenedAt = Stopwatch.GetTimestamp();
         ShowLiveHeader(_device?.Name ?? plugin.Definition.Name, Back, _device is null ? "管理" : _deviceParent,
             devicePlugin: plugin.Definition.Kind == "device");
         _body.Children.Clear();
@@ -400,11 +448,10 @@ internal sealed class PluginsPage : StackPanel
             if (_livePage is not { } live) return;
             _load?.Cancel();
             _closePluginView?.Invoke();
-            await live;
-            if (_closed || !ReferenceEquals(_livePage, live)) return;
             _livePage = null;
             ShowMainHeader();
-            await ShowTabAsync(library: false);
+            await ShowTabAsync(library: false, previousOffset);
+            await live;
         }
     }
 
@@ -463,13 +510,14 @@ internal sealed class PluginsPage : StackPanel
         var trayCapabilities = TrayDeviceStatus.Capabilities(plugin.Definition);
         bool publishTray = devicePlugin && (trayCapabilities.Contains(DeviceOverview.BatteryPercent)
             || trayCapabilities.Contains(DeviceOverview.TrayVariables));
-        PluginSession? activeSession = null;
+        IPluginSession? activeSession = null;
         string? activeTarget = null;
         bool writing = false;
         DevicePluginSettings? settings = null;
         NativePluginPage? native = null;
         IReadOnlyDictionary<string, JsonElement> snapshot = new Dictionary<string, JsonElement>();
         bool fresh = false;
+        bool readyRecorded = false;
         var actionError = Detail("");
         actionError.Visibility = Visibility.Collapsed;
         var configurationSlot = _deviceConfigurationSlot;
@@ -524,19 +572,14 @@ internal sealed class PluginsPage : StackPanel
                     foreach (var control in native.View.HeaderControls) _titleControls?.Children.Add(control);
                 }
                 else
+                {
                     settings = DevicePluginSettings.Open(plugin.Directory, store.DataDirectory(plugin.Definition.Id),
                         plugin.Definition, WriteSetting, _titleControls, devicePlugin ? BuildDeviceDisplayOptions(plugin.Definition) : null);
+                    _liveSettings = settings;
+                    if (_device is not null || _openPluginId is not null) settings?.RestoreTab(_initialTab);
+                }
                 if (native is not null || settings is not null) _closePluginView = ClosePluginView;
                 if ((native?.Page.Title ?? settings?.PageTitle) is { } title && _liveTitle is not null) _liveTitle.Text = title;
-                await using var worker = await _lab.LeaseWorkerAsync(store, plugin, load.Token,
-                    keepActive: (native?.KeepActive ?? settings?.KeepActive) == true, pageHandoff: _device is not null);
-                load.Token.ThrowIfCancellationRequested();
-                activeSession = worker.Session;
-                await PollAsync(worker.Session);
-            }, load.Token);
-
-            async Task PollAsync(PluginSession session)
-            {
                 var readouts = new Dictionary<string, TextBlock>();
                 if (native is not null)
                 {
@@ -549,15 +592,45 @@ internal sealed class PluginsPage : StackPanel
                     if (capability.Id is HomeMonitor.AuthorizationRequest or HomeMonitor.DriverDownloadUrl) continue;
                     var value = Detail("—");
                     readouts.Add(capability.Id, value);
-                    var content = new StackPanel { Spacing = 4 };
-                    content.Children.Add(new TextBlock { Text = capability.Name });
+                    var content = new StackPanel { Spacing = 2 };
+                    content.Children.Add(new TextBlock { Text = capability.Name, TextWrapping = TextWrapping.Wrap });
                     content.Children.Add(value);
-                    _body.Children.Add(Card(content));
+                    _body.Children.Add(PluginRow(content, null));
                 }
                 if (devicePlugin && settings is null && BuildDeviceDisplayOptions(plugin.Definition) is { } displayOptions)
                     _body.Children.Add(displayOptions);
+                bool keepActive = (native?.KeepActive ?? settings?.KeepActive) == true;
+                int failures = 0;
+                while (true)
+                {
+                    try
+                    {
+                        await using var worker = await _lab.LeaseWorkerAsync(store, plugin, load.Token,
+                            keepActive: keepActive, pageHandoff: _device is not null);
+                        load.Token.ThrowIfCancellationRequested();
+                        activeSession = worker.Session;
+                        await PollAsync(worker.Session, readouts, () => failures = 0);
+                        return;
+                    }
+                    catch (Exception error) when (!load.IsCancellationRequested && failures < 3
+                        && (error is IOException or TimeoutException) && PluginActivation.Enabled(plugin.Definition.Id)
+                        && (error is not PluginRejectedException || error.Message is "plugin.session-ended"
+                            or "plugin.service-disconnected" or "plugin.output-closed" or "plugin.operation-timeout"))
+                    {
+                        activeSession = null;
+                        Display(activeTarget, snapshot, false);
+                        notice.Text = "正在重新连接插件…";
+                        notice.Visibility = Visibility.Visible;
+                        await Task.Delay(TimeSpan.FromMilliseconds(500 << failures++), load.Token);
+                    }
+                }
+            }, load.Token);
+
+            async Task PollAsync(IPluginSession session, Dictionary<string, TextBlock> readouts, Action received)
+            {
                 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(devicePlugin ? 3 : 1));
                 bool firstRead = true;
+                int firstDevicePolls = devicePlugin ? 5 : 0;
                 do
                 {
                     load.Token.ThrowIfCancellationRequested();
@@ -596,6 +669,8 @@ internal sealed class PluginsPage : StackPanel
                             notice.Text = available.Length > 1 && _device is null ? "请选择设备" : "设备未连接";
                             notice.Visibility = Visibility.Visible;
                             foreach (var value in readouts.Values) value.Text = "—";
+                            received();
+                            RecordReady();
                             continue;
                         }
                     }
@@ -616,8 +691,21 @@ internal sealed class PluginsPage : StackPanel
                     foreach (var (id, value) in values)
                         if (readouts.TryGetValue(id, out var text))
                             text.Text = FormatReadout(value);
+                    received();
+                    RecordReady();
                 }
-                while (await timer.WaitForNextTickAsync(load.Token));
+                while (await WaitForPollAsync());
+
+                async ValueTask<bool> WaitForPollAsync()
+                {
+                    if (firstDevicePolls > 0 && activeTarget is not null)
+                    {
+                        firstDevicePolls--;
+                        await Task.Delay(TimeSpan.FromMilliseconds(300), load.Token);
+                        return true;
+                    }
+                    return await timer.WaitForNextTickAsync(load.Token);
+                }
             }
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
@@ -627,6 +715,8 @@ internal sealed class PluginsPage : StackPanel
             {
                 notice.Text = $"插件读取失败。{error.Message}";
                 notice.Visibility = Visibility.Visible;
+                if (!readyRecorded)
+                    PluginSession.RecordStartupMilestone(plugin.Definition.Id, false, "page-first-usable", _routeOpenedAt, false);
             }
         }
         finally
@@ -640,12 +730,13 @@ internal sealed class PluginsPage : StackPanel
 
         void ClosePluginView()
         {
-            _closePluginView = null;
+            if (_closePluginView == ClosePluginView) _closePluginView = null;
             if (configurationSlot is not null) configurationSlot.Child = null;
             configurationMenu?.Display(null, new Dictionary<string, JsonElement>());
             if (settings is { } declarative)
             {
                 settings = null;
+                if (ReferenceEquals(_liveSettings, declarative)) _liveSettings = null;
                 declarative.ClosePage();
                 _body.Children.Remove(declarative);
             }
@@ -680,8 +771,13 @@ internal sealed class PluginsPage : StackPanel
             }
             catch
             {
-                if (!load.IsCancellationRequested && session.IsRunning && activeTarget == target)
+                if (!load.IsCancellationRequested && activeTarget == target)
                 {
+                    if (!session.IsRunning)
+                    {
+                        Display(target, snapshot, false);
+                        throw;
+                    }
                     try
                     {
                         var fresh = await session.ReadAsync(target);
@@ -690,7 +786,8 @@ internal sealed class PluginsPage : StackPanel
                     catch (Exception error)
                     {
                         System.Diagnostics.Trace.WriteLine(error);
-                        Display(null, new Dictionary<string, JsonElement>(), false);
+                        if (!load.IsCancellationRequested && activeTarget == target)
+                            Display(target, snapshot, false);
                     }
                 }
                 throw;
@@ -702,13 +799,24 @@ internal sealed class PluginsPage : StackPanel
         {
             snapshot = values;
             fresh = current;
-            settings?.Display(target, values);
+            settings?.Display(current ? target : null, values);
             native?.View.Refresh();
             configurationMenu?.Display(target, values);
         }
 
+        void RecordReady()
+        {
+            if (readyRecorded) return;
+            readyRecorded = true;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!load.IsCancellationRequested)
+                    PluginSession.RecordStartupMilestone(plugin.Definition.Id, false, "page-first-usable", _routeOpenedAt);
+            });
+        }
+
         async Task RunConfigurationAsync(
-            Func<PluginSession, string, IReadOnlyDictionary<string, JsonElement>, Task<IReadOnlyDictionary<string, JsonElement>>> action)
+            Func<IPluginSession, string, IReadOnlyDictionary<string, JsonElement>, Task<IReadOnlyDictionary<string, JsonElement>>> action)
         {
             if (writing || activeSession is not { } session || activeTarget is not { } target)
                 throw new InvalidOperationException("设备暂时不可用。");
@@ -759,7 +867,7 @@ internal sealed class PluginsPage : StackPanel
         if (!home && !battery) return null;
 
         var options = PluginPreferences.LoadDeviceDisplay().GetValueOrDefault(plugin.Id) ?? new();
-        var section = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+        var section = new StackPanel { Spacing = DevicePluginSettings.DeviceRowGap };
         if (home) AddToggle("首页显示详细参数", options.HomeDetails, enabled => options with { HomeDetails = enabled });
         if (battery) AddToggle("托盘显示电量", options.TrayBattery, enabled => options with { TrayBattery = enabled });
         return section;
@@ -821,22 +929,13 @@ internal sealed class PluginsPage : StackPanel
             foreach (var plugin in catalog.Plugins)
             {
                 var manifest = plugin.Manifest;
-                var info = new StackPanel { Spacing = 3 };
-                info.Children.Add(new TextBlock { Text = manifest.Name, TextWrapping = TextWrapping.Wrap });
-                info.Children.Add(Detail($"版本 {manifest.Version}"));
-                var details = new Button
-                {
-                    Content = info,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Padding = new Thickness(0),
-                    Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
-                };
+                var info = PluginInfo(manifest.Name, manifest.Version);
+                var details = PageLayout.AccentButton("打开");
                 AutomationProperties.SetName(details, $"{manifest.Name}，查看详情");
                 details.Click += (_, _) => ShowPlugin(plugin, details.FocusState == FocusState.Keyboard);
-                var uninstall = new Button { Content = "卸载" };
+                var uninstall = PageLayout.AccentButton("卸载");
                 AutomationProperties.SetName(uninstall, $"卸载 {manifest.Name}");
-                var row = PluginRow(details, uninstall);
+                var row = PluginRow(info, PluginActions(details, uninstall));
                 uninstall.Click += async (_, _) =>
                     {
                         bool restoreFocus = uninstall.FocusState == FocusState.Keyboard;
@@ -860,7 +959,8 @@ internal sealed class PluginsPage : StackPanel
                             ShowStatus("暂无已安装插件。");
                         if (!restoreFocus) return;
                         if (position >= 0 && _body.Children[Math.Min(position, _body.Children.Count - 1)]
-                            is Border { Child: Grid nextRow } && nextRow.Children[0] is Button nextDetails)
+                            is Border { Child: Grid nextRow } && nextRow.Children[1] is StackPanel nextActions
+                            && nextActions.Children[0] is Button nextDetails)
                             nextDetails.Focus(FocusState.Programmatic);
                         else
                             _manage.Focus(FocusState.Programmatic);
@@ -956,11 +1056,11 @@ internal sealed class PluginsPage : StackPanel
 
     private void AddSection(string title, IEnumerable<string> values)
     {
-        var content = new StackPanel { Spacing = 4 };
+        var content = new StackPanel { Spacing = 2 };
         foreach (string value in values) content.Children.Add(Detail(value));
         if (content.Children.Count == 0) return;
-        _body.Children.Add(PageLayout.SectionHeading(title));
-        _body.Children.Add(Card(content));
+        content.Children.Insert(0, new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap });
+        _body.Children.Add(PluginRow(content, null));
     }
 
     private static string RuntimeSummary(InstalledPlugin plugin)
@@ -1011,15 +1111,14 @@ internal sealed class PluginsPage : StackPanel
         {
             ItemsSource = entries,
             ItemTemplate = (DataTemplate)Application.Current.Resources["PluginLibraryRowTemplate"],
-            Layout = new StackLayout { Spacing = PageLayout.SettingsRowGap },
+            Layout = new StackLayout { Spacing = SettingsPage.SettingsCardGap },
             VerticalCacheLength = 1
         };
         list.ElementPrepared += (_, args) =>
         {
             var entry = entries[args.Index];
             var row = (FrameworkElement)args.Element;
-            ((TextBlock)row.FindName("PluginName")).Text = entry.Name;
-            ((TextBlock)row.FindName("Version")).Text = $"版本 {entry.Version}";
+            ((Border)row.FindName("PluginName")).Child = PluginName(entry.Name, entry.Version);
             var details = (Button)row.FindName("Details");
             details.Tag = entry;
             AutomationProperties.SetName(details, $"{entry.Name} 详情");
@@ -1186,32 +1285,18 @@ internal sealed class PluginsPage : StackPanel
 
     private void ScrollTo(double offset) => _viewport.ChangeView(null, offset, null, disableAnimation: true);
 
-    private static Border PluginRow(FrameworkElement info, FrameworkElement action)
-    {
-        var row = new Grid { ColumnSpacing = 16 };
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        info.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(info);
-        if (action is Button { Content: not "卸载" } button)
-        {
-            button.Style ??= (Style)Application.Current.Resources["AccentButtonStyle"];
-            button.MinWidth = 72;
-        }
-        action.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(action, 1);
-        row.Children.Add(action);
-        var card = Card(row);
-        card.MinHeight = PageLayout.SettingsRowHeight;
-        card.Padding = PageLayout.SettingsRowPadding;
-        return card;
-    }
+    private static Border PluginRow(FrameworkElement info, FrameworkElement? action) =>
+        SettingsPage.SettingsRow(info, action);
 
-    private static Border Card(UIElement content) => new()
+    private static StackPanel PluginActions(Button first, Button second)
     {
-        Child = content,
-        Style = (Style)Application.Current.Resources["DashboardCardStyle"]
-    };
+        first.VerticalAlignment = second.VerticalAlignment = VerticalAlignment.Center;
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(first);
+        actions.Children.Add(second);
+        return actions;
+    }
 
     private static TextBlock Detail(string text) => new()
     {

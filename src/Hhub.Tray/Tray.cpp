@@ -15,6 +15,7 @@
 #include <sstream>
 
 namespace {
+constexpr wchar_t ProductName[] = L"H HUB";
 constexpr wchar_t DevelopmentWindowClass[] = L"Hhub.Rebuild.Tray";
 constexpr wchar_t InstalledWindowClass[] = L"Hhub.Rebuild.Tray.Installed";
 constexpr wchar_t TrayExitProperty[] = L"Hhub.Rebuild.Tray.Exiting";
@@ -25,11 +26,17 @@ constexpr UINT VirtualBattery = WM_APP + 3;
 constexpr UINT RememberPage = WM_APP + 4;
 constexpr UINT ExitWithDesktop = WM_APP + 5;
 constexpr UINT RefreshEfficiency = WM_APP + 6;
+constexpr UINT ScheduleTrayMaintenance = WM_APP + 7;
 constexpr UINT_PTR RetryOpen = 1;
 constexpr UINT_PTR BatteryTick = 2;
 constexpr UINT_PTR HoverTick = 3;
 constexpr UINT_PTR StartupTick = 4;
 constexpr UINT_PTR DesktopLifetimeTick = 5;
+constexpr UINT_PTR TrayServicesTick = 6;
+constexpr UINT_PTR TrayMaintenanceTick = 7;
+constexpr UINT_PTR TrayIdleTick = 8;
+constexpr UINT TrayIdleGrace = 5000;
+constexpr DWORD TrayServicesIdle = 16;
 constexpr ULONG_PTR DesktopArguments = 1;
 constexpr ULONG_PTR BatteryProvider = 2;
 constexpr ULONG_PTR ReadDeviceBattery = 4;
@@ -38,6 +45,8 @@ constexpr ULONG_PTR GlobalVisibility = 6;
 constexpr ULONG_PTR PluginVisibility = 7;
 constexpr ULONG_PTR LoadVisibility = 8;
 constexpr ULONG_PTR UpdateDeviceStatus = 9;
+constexpr ULONG_PTR OpenPluginPackage = 10;
+constexpr size_t MaxPendingPackages = 16;
 constexpr UINT ExitTray = 1;
 constexpr UINT OpenMain = 2;
 
@@ -46,14 +55,20 @@ UINT taskbarCreated;
 PROCESS_INFORMATION desktop{};
 HANDLE trayServices;
 DWORD trayServicesPid;
+ULONGLONG trayServicesStarted;
+unsigned trayServicesFailures;
 HANDLE trayServicesStop;
-ULONGLONG trayStopRequestedAt;
+HANDLE trayStatusRequest;
+HANDLE trayDesktopPresent;
+HANDLE trayIdleRequest;
 HWND owner;
 bool iconAdded;
 HICON ownedTrayIcon;
 bool shellReady;
 bool delayedShowDesktop;
+bool isolatedProfile;
 std::wstring desktopArguments;
+std::vector<std::wstring> pendingPackages;
 int lastPage = -1;
 unsigned retryCount;
 HANDLE batteryPipe;
@@ -155,6 +170,37 @@ void AppendArgument(std::wstring& command, const wchar_t* argument)
     command += L'"';
 }
 
+std::wstring PluginPackagePath(const wchar_t* argument)
+{
+    const std::wstring path(argument);
+    if (path.size() <= 5 || _wcsicmp(path.c_str() + path.size() - 5, L".hhub") != 0) return {};
+    std::wstring absolute(32767, L'\0');
+    const DWORD length = GetFullPathNameW(path.c_str(), static_cast<DWORD>(absolute.size()), absolute.data(), nullptr);
+    if (!length || length >= absolute.size()) return {};
+    absolute.resize(length);
+    return absolute;
+}
+
+bool QueuePluginPackage(const wchar_t* path)
+{
+    auto absolute = PluginPackagePath(path);
+    if (absolute.empty()) return false;
+    if (std::any_of(pendingPackages.begin(), pendingPackages.end(), [&](const auto& pending) {
+        return _wcsicmp(pending.c_str(), absolute.c_str()) == 0;
+    })) return true;
+    if (pendingPackages.size() >= MaxPendingPackages) return false;
+    pendingPackages.push_back(std::move(absolute));
+    return true;
+}
+
+bool SendPluginPackage(HWND destination, HWND sender, std::wstring& path, UINT timeout)
+{
+    COPYDATASTRUCT data{OpenPluginPackage, static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t)), path.data()};
+    DWORD_PTR accepted = 0;
+    return SendMessageTimeoutW(destination, WM_COPYDATA, reinterpret_cast<WPARAM>(sender), reinterpret_cast<LPARAM>(&data),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, timeout, &accepted) != 0 && accepted != 0;
+}
+
 BOOL CALLBACK FindDesktopWindow(HWND window, LPARAM result)
 {
     DWORD processId;
@@ -195,11 +241,10 @@ void UpdateEfficiency()
 {
     DWORD preference = 1;
     DWORD size = sizeof(preference);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\HHub\\Desktop", L"TrayEfficiency", RRF_RT_REG_DWORD,
+    if (!isolatedProfile && RegGetValueW(HKEY_CURRENT_USER, L"Software\\HHub\\Desktop", L"TrayEfficiency", RRF_RT_REG_DWORD,
         nullptr, &preference, &size) != ERROR_SUCCESS) preference = 1;
     efficiencyEnabled = preference != 0;
     SetEfficiency(GetCurrentProcess(), efficiencyEnabled);
-    SetEfficiency(trayServices, efficiencyEnabled);
     SetEfficiency(batteryProcess, efficiencyEnabled);
 }
 
@@ -211,6 +256,13 @@ std::wstring ApplicationFolder()
     std::wstring folder(executable, count);
     folder.resize(folder.find_last_of(L'\\') + 1);
     return folder;
+}
+
+void ScheduleIdleCheck(UINT delay)
+{
+    KillTimer(owner, TrayIdleTick);
+    if (trayServices && trayDesktopPresent && WaitForSingleObject(trayDesktopPresent, 0) == WAIT_TIMEOUT)
+        SetTimer(owner, TrayIdleTick, delay, nullptr);
 }
 
 void InitializeTrayServices()
@@ -228,21 +280,27 @@ void InitializeTrayServices()
 #else
     const auto ui = folder + L"Hhub.Desktop.exe";
 #endif
-    const auto stopName = L"Local\\Hhub.TrayServices." + std::to_wstring(GetCurrentProcessId());
+    const auto serviceName = L"Hhub.TrayServices." + std::to_wstring(GetCurrentProcessId());
+    const auto stopName = L"Local\\" + serviceName;
     if (!trayServicesStop) trayServicesStop = CreateEventW(nullptr, TRUE, FALSE, stopName.c_str());
-    if (!trayServicesStop) return;
+    if (!trayStatusRequest) trayStatusRequest = CreateEventW(nullptr, FALSE, FALSE, (stopName + L".Status").c_str());
+    if (!trayDesktopPresent) trayDesktopPresent = CreateEventW(nullptr, TRUE, FALSE, (stopName + L".Desktop").c_str());
+    if (!trayIdleRequest) trayIdleRequest = CreateEventW(nullptr, FALSE, FALSE, (stopName + L".Idle").c_str());
+    KillTimer(owner, TrayMaintenanceTick);
+    SetTimer(owner, TrayServicesTick, 1000, nullptr);
+    if (!trayServicesStop || !trayStatusRequest || !trayDesktopPresent || !trayIdleRequest) return;
     ResetEvent(trayServicesStop);
-    trayStopRequestedAt = 0;
-    const bool hidden = !desktop.hProcess || WaitForSingleObject(desktop.hProcess, 0) != WAIT_TIMEOUT;
-    auto command = L"\"" + ui + L"\" --tray-services " + stopName +
-        (hidden ? L" --background" : L" --status-only") + desktopArguments;
+    ResetEvent(trayIdleRequest);
+    auto command = L"\"" + ui + L"\" --tray-services " + serviceName + desktopArguments;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(ui.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, folder.c_str(), &startup, &process)) return;
+    if (!CreateProcessW(ui.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | NORMAL_PRIORITY_CLASS,
+        nullptr, folder.c_str(), &startup, &process)) return;
     trayServices = process.hProcess;
     trayServicesPid = process.dwProcessId;
-    SetEfficiency(trayServices, efficiencyEnabled);
+    trayServicesStarted = GetTickCount64();
+    ScheduleIdleCheck(TrayIdleGrace);
     ResumeThread(process.hThread);
     CloseHandle(process.hThread);
 }
@@ -251,10 +309,13 @@ void OpenDesktop()
 {
     if (desktop.hProcess && WaitForSingleObject(desktop.hProcess, 0) == WAIT_TIMEOUT) {
         if (const auto window = DesktopWindow()) {
-            KillTimer(owner, RetryOpen);
             if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
             else if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOW);
             SetForegroundWindow(window);
+            while (!pendingPackages.empty() && SendPluginPackage(window, owner, pendingPackages.front(), 200))
+                pendingPackages.erase(pendingPackages.begin());
+            if (pendingPackages.empty()) KillTimer(owner, RetryOpen);
+            else SetTimer(owner, RetryOpen, 200, nullptr);
         } else {
             SetTimer(owner, RetryOpen, 200, nullptr);
         }
@@ -262,19 +323,7 @@ void OpenDesktop()
     }
     KillTimer(owner, RetryOpen);
     CloseProcessHandle();
-    if (trayServicesStop && trayServices && WaitForSingleObject(trayServices, 0) == WAIT_TIMEOUT) {
-        if (!trayStopRequestedAt)
-        {
-            trayStopRequestedAt = GetTickCount64();
-            SetEvent(trayServicesStop);
-        }
-        // A stalled background service must not prevent opening the main window.
-        if (GetTickCount64() - trayStopRequestedAt < 1500)
-        {
-            SetTimer(owner, RetryOpen, 150, nullptr);
-            return;
-        }
-    }
+    InitializeTrayServices();
 
     const auto folder = ApplicationFolder();
     if (folder.empty()) return;
@@ -283,18 +332,50 @@ void OpenDesktop()
 #else
     const auto ui = folder + L"Hhub.Desktop.exe";
 #endif
-    auto command = L"\"" + ui + L"\" --from-tray " + std::to_wstring(lastPage) + desktopArguments;
+    auto command = L"\"" + ui + L"\" --from-tray " + std::to_wstring(lastPage)
+        + L" Hhub.TrayServices." + std::to_wstring(GetCurrentProcessId()) + desktopArguments;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
+    if (trayDesktopPresent) SetEvent(trayDesktopPresent);
+    KillTimer(owner, TrayIdleTick);
     if (!CreateProcessW(ui.c_str(), command.data(), nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS,
         nullptr, folder.c_str(), &startup, &desktop)) {
+        if (trayDesktopPresent) ResetEvent(trayDesktopPresent);
+        ScheduleIdleCheck(TrayIdleGrace);
         MessageBoxW(owner, L"无法打开 HHub 主界面。", L"HHub", MB_OK | MB_ICONERROR);
         return;
     }
     CloseHandle(desktop.hThread);
     desktop.hThread = nullptr;
     UpdateEfficiency();
+    if (!pendingPackages.empty()) SetTimer(owner, RetryOpen, 200, nullptr);
     SetTimer(owner, DesktopLifetimeTick, 1000, nullptr);
+}
+
+void CheckTrayServices()
+{
+    if (!trayServices) {
+        InitializeTrayServices();
+        return;
+    }
+    if (WaitForSingleObject(trayServices, 0) == WAIT_TIMEOUT) return;
+    DWORD code = 1;
+    GetExitCodeProcess(trayServices, &code);
+    CloseHandle(trayServices);
+    trayServices = nullptr;
+    trayServicesPid = 0;
+    KillTimer(owner, TrayServicesTick);
+    KillTimer(owner, TrayIdleTick);
+    const bool desktopRunning = trayDesktopPresent && WaitForSingleObject(trayDesktopPresent, 0) == WAIT_OBJECT_0;
+    if (code == TrayServicesIdle) {
+        trayServicesFailures = 0;
+        if (desktopRunning) InitializeTrayServices();
+    } else {
+        if (GetTickCount64() - trayServicesStarted >= 30000) trayServicesFailures = 0;
+        const auto delay = 1000u << std::min(trayServicesFailures, 4u);
+        trayServicesFailures = std::min(4u, trayServicesFailures + 1);
+        SetTimer(owner, TrayServicesTick, delay, nullptr);
+    }
 }
 
 bool StartShell();
@@ -372,7 +453,7 @@ void UpdateTooltip()
     }
     if (legacyVisible && !legacyMerged) append(batteryName, legacyBattery(), L"");
     if (virtualBattery <= 100) append(L"虚拟外设", std::to_wstring(virtualBattery) + L"%", L"");
-    if (text.empty()) text = L"暂无设备状态";
+    if (text.empty()) text = showBattery ? L"暂无设备状态" : ProductName;
     if (tipText == text) return;
     tipText = std::move(text);
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | (UsesShellTooltip() ? NIF_SHOWTIP : 0);
@@ -420,6 +501,16 @@ void StopBattery()
 
 bool StartBattery(const std::wstring& path, const std::wstring& name, const std::wstring& data, const std::wstring& plugin)
 {
+    std::wstring executable = path;
+    bool nativeModule = false;
+#ifdef HHUB_UNIFIED_EXE
+    if (path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".dll") == 0) {
+        const auto folder = ApplicationFolder();
+        if (folder.empty()) return false;
+        executable = folder + L"Hhub.exe";
+        nativeModule = true;
+    }
+#endif
     if (batteryProcess && WaitForSingleObject(batteryProcess, 0) == WAIT_TIMEOUT
         && plugin == batteryPlugin && name == batteryName && path == batteryPath && data == batteryData) return true;
     StopBattery();
@@ -440,8 +531,12 @@ bool StartBattery(const std::wstring& path, const std::wstring& name, const std:
     startup.hStdOutput = writer;
     PROCESS_INFORMATION process{};
     std::wstring command;
-    AppendArgument(command, path.c_str());
+    AppendArgument(command, executable.c_str());
     command.erase(0, 1);
+    if (nativeModule) {
+        AppendArgument(command, L"--tray-battery");
+        AppendArgument(command, path.c_str());
+    }
     command += L" " + std::to_wstring(GetCurrentProcessId());
     if (!data.empty()) AppendArgument(command, data.c_str());
     constexpr DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
@@ -459,14 +554,14 @@ bool StartBattery(const std::wstring& path, const std::wstring& name, const std:
                 STARTUPINFOEXW packaged{startup, list};
                 packaged.StartupInfo.cb = sizeof(packaged);
                 auto packagedCommand = command;
-                started = CreateProcessW(path.c_str(), packagedCommand.data(), nullptr, nullptr, TRUE,
+                started = CreateProcessW(executable.c_str(), packagedCommand.data(), nullptr, nullptr, TRUE,
                     flags | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &packaged.StartupInfo, &process);
             }
             DeleteProcThreadAttributeList(list);
         }
     }
     if (!started && nullFile != INVALID_HANDLE_VALUE)
-        started = CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE,
+        started = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
             flags, nullptr, nullptr, &startup, &process);
     CloseHandle(writer);
     if (nullFile != INVALID_HANDLE_VALUE) CloseHandle(nullFile);
@@ -512,6 +607,8 @@ void RefreshStatus()
     })) return;
     lastStatusRequest = now;
     InitializeTrayServices();
+    if (trayStatusRequest) SetEvent(trayStatusRequest);
+    ScheduleIdleCheck(TrayIdleGrace);
 }
 
 void ShowTooltip(int x, int y)
@@ -556,6 +653,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
 {
     if (taskbarCreated && message == taskbarCreated && shellReady) AddIcon();
     if (message == RefreshEfficiency) { UpdateEfficiency(); return 0; }
+    if (message == ScheduleTrayMaintenance && trayServices && wparam == trayServicesPid && lparam > 0) {
+        SetTimer(owner, TrayMaintenanceTick, static_cast<UINT>(lparam), nullptr);
+        return 0;
+    }
     if (message == OpenWindow) {
         RequestOpen();
         return 0;
@@ -575,9 +676,26 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         if (!desktop.hProcess || WaitForSingleObject(desktop.hProcess, 0) != WAIT_TIMEOUT) {
             KillTimer(owner, DesktopLifetimeTick);
             CloseProcessHandle();
+            if (trayDesktopPresent) ResetEvent(trayDesktopPresent);
             UpdateEfficiency();
             InitializeTrayServices();
+            ScheduleIdleCheck(TrayIdleGrace);
         }
+        return 0;
+    }
+    if (message == WM_TIMER && wparam == TrayServicesTick) {
+        CheckTrayServices();
+        return 0;
+    }
+    if (message == WM_TIMER && wparam == TrayMaintenanceTick) {
+        KillTimer(owner, TrayMaintenanceTick);
+        InitializeTrayServices();
+        return 0;
+    }
+    if (message == WM_TIMER && wparam == TrayIdleTick) {
+        if (trayIdleRequest && trayDesktopPresent && WaitForSingleObject(trayDesktopPresent, 0) == WAIT_TIMEOUT)
+            SetEvent(trayIdleRequest);
+        ScheduleIdleCheck(5000);
         return 0;
     }
     if (message == WM_TIMER && wparam == HoverTick) {
@@ -631,6 +749,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         const auto args = static_cast<const wchar_t*>(data->lpData);
         const auto length = data->cbData / sizeof(wchar_t);
         if (args[length - 1] != L'\0') return FALSE;
+        if (data->dwData == OpenPluginPackage) {
+            if (wcslen(args) != length - 1 || !QueuePluginPackage(args)) return FALSE;
+            return PostMessageW(window, OpenWindow, 0, 0);
+        }
         if (data->dwData == BatteryProvider || (data->dwData >= DeviceStatus && data->dwData <= UpdateDeviceStatus)) {
             DWORD sender = 0;
             GetWindowThreadProcessId(reinterpret_cast<HWND>(wparam), &sender);
@@ -700,6 +822,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
             CloseHandle(trayServicesStop);
         }
         if (trayServices) CloseHandle(trayServices);
+        if (trayStatusRequest) CloseHandle(trayStatusRequest);
+        if (trayDesktopPresent) CloseHandle(trayDesktopPresent);
+        if (trayIdleRequest) CloseHandle(trayIdleRequest);
         PostQuitMessage(0);
         return 0;
     }
@@ -708,15 +833,12 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
 }
 
 #ifdef HHUB_UNIFIED_EXE
-extern "C" __declspec(dllexport) int WINAPI RunHhubTray()
+int RunUnifiedTray(HINSTANCE instance)
 #else
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 #endif
 {
     int count = 0;
-#ifdef HHUB_UNIFIED_EXE
-    const auto instance = GetModuleHandleW(nullptr);
-#endif
     const auto arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (arguments && count == 3 && wcscmp(arguments[1], L"--close-installation") == 0) {
         std::wstring folder(arguments[2]);
@@ -727,7 +849,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool startup = false;
     unsigned startupDelay = 0;
     unsigned battery = 101;
-    for (int index = 1; arguments && index < count; ++index) {
+    const bool explicitPackage = arguments && count > 1 && wcscmp(arguments[1], L"--open-plugin") == 0;
+    const bool openPackages = explicitPackage || (arguments && count > 1 && !PluginPackagePath(arguments[1]).empty());
+    if (openPackages) {
+        const int first = explicitPackage ? 2 : 1;
+        if (first == count || static_cast<size_t>(count - first) > MaxPendingPackages) { LocalFree(arguments); return 1; }
+        for (int index = first; index < count; ++index)
+            if (!QueuePluginPackage(arguments[index])) { LocalFree(arguments); return 1; }
+    }
+    for (int index = 1; !openPackages && arguments && index < count; ++index) {
         if (wcscmp(arguments[index], L"--tray") == 0) showDesktop = false;
         else if (wcscmp(arguments[index], L"--startup") == 0) startup = true;
         else if (wcscmp(arguments[index], L"--startup-delay") == 0 && index + 1 < count) {
@@ -750,12 +880,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     const auto folder = ApplicationFolder();
     if (folder.empty()) return 1;
     const auto manifestAttributes = GetFileAttributesW((folder + L"hhub-installed.marker").c_str());
-    const bool installed = manifestAttributes != INVALID_FILE_ATTRIBUTES && !(manifestAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    isolatedProfile = GetEnvironmentVariableW(L"HHUB_VALIDATION_ROOT", nullptr, 0) != 0;
+    const bool installed = !isolatedProfile && manifestAttributes != INVALID_FILE_ATTRIBUTES && !(manifestAttributes & FILE_ATTRIBUTE_DIRECTORY);
 #ifdef HHUB_UNIFIED_EXE
-    const auto className = L"Hhub.Unified.Tray";
+    std::wstring trayClass = L"Hhub.Unified.Tray";
 #else
-    const auto className = installed ? InstalledWindowClass : DevelopmentWindowClass;
+    std::wstring trayClass = installed ? InstalledWindowClass : DevelopmentWindowClass;
 #endif
+    if (isolatedProfile) {
+        trayClass = L"Hhub.Validation.Tray";
+        wchar_t suffix[33]{};
+        const auto length = GetEnvironmentVariableW(L"HHUB_VALIDATION_INSTANCE", suffix, ARRAYSIZE(suffix));
+        if (length && length < ARRAYSIZE(suffix) && std::all_of(suffix, suffix + length, [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9');
+        })) trayClass += std::wstring(L".") + suffix;
+    }
+    const auto className = trayClass.c_str();
     if (installed && desktopArguments.empty()) AppendArgument(desktopArguments, L"--startup-profile");
 
     // Hold the coordinator's mutex for its lifetime. Installed shortcuts must reach the installed copy.
@@ -770,6 +910,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (!existing) Sleep(40);
         }
         if (existing) {
+            if (openPackages) {
+                DWORD processId = 0;
+                GetWindowThreadProcessId(existing, &processId);
+                AllowSetForegroundWindow(processId);
+                const bool delivered = std::all_of(pendingPackages.begin(), pendingPackages.end(), [&](auto& path) {
+                    return SendPluginPackage(existing, nullptr, path, 1000);
+                });
+                CloseHandle(mutex);
+                return delivered ? 0 : 1;
+            }
             if (!desktopArguments.empty()) {
                 COPYDATASTRUCT data{DesktopArguments,
                     static_cast<DWORD>((desktopArguments.size() + 1) * sizeof(wchar_t)), desktopArguments.data()};
@@ -845,7 +995,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     tool.uFlags = TTF_TRACK;
     tool.hwnd = owner;
     tool.uId = 1;
-    tool.lpszText = const_cast<wchar_t*>(L"暂无设备状态");
+    tool.lpszText = const_cast<wchar_t*>(ProductName);
     if (tooltip && !SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool))) {
         DestroyWindow(tooltip);
         tooltip = nullptr;

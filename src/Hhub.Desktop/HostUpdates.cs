@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using Hhub.Core;
 using Hhub.Desktop.Pages;
 
@@ -22,6 +23,24 @@ internal sealed class HostUpdates : IDisposable
 
     internal static string ScheduleValue(int index) => ScheduleValues[index];
 
+    internal static TimeSpan? DelayUntilScheduledCheck(UserPreferences preferences)
+    {
+        int index = ScheduleIndex(preferences);
+        if (index == 0) return null;
+        var last = ScheduleStorage.Load<ScheduledCheck?>(ScheduleFile, null);
+        if (last is null || last.Channel != preferences.UpdateChannel) return TimeSpan.Zero;
+        return NextCheck(last.At, index) - DateTimeOffset.UtcNow;
+    }
+
+    private static DateTimeOffset NextCheck(DateTimeOffset last, int interval) => interval switch
+    {
+        1 => last.AddMinutes(30),
+        2 => last.AddHours(1),
+        4 => last.AddDays(7),
+        5 => last.AddMonths(1),
+        _ => last.AddDays(1)
+    };
+
     internal async Task CheckScheduledAsync(UserPreferences preferences)
     {
         int index = ScheduleIndex(preferences);
@@ -30,14 +49,7 @@ internal sealed class HostUpdates : IDisposable
         var now = DateTimeOffset.UtcNow;
         if (last is not null && last.Channel == preferences.UpdateChannel)
         {
-            var next = index switch
-            {
-                1 => last.At.AddMinutes(30),
-                2 => last.At.AddHours(1),
-                4 => last.At.AddDays(7),
-                5 => last.At.AddMonths(1),
-                _ => last.At.AddDays(1)
-            };
+            var next = NextCheck(last.At, index);
             if (now < next)
             {
                 if (Offer is null && last.Offer is { } offer &&
@@ -133,7 +145,7 @@ internal sealed class HostUpdates : IDisposable
         Changed?.Invoke();
     }
 
-    public async Task DownloadAsync(HostReleaseFeed.Release release, string directory)
+    public async Task DownloadAsync(HostReleaseFeed.Release release, string? directory = null)
     {
         if (Downloading || release != Offer) return;
         using var download = new CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -142,6 +154,7 @@ internal sealed class HostUpdates : IDisposable
         Changed?.Invoke();
         try
         {
+            directory ??= GetDownloadsDirectory();
             string version = release.Tag.TrimStart('v');
             string name = release.Installer ? $"HHub-{version}-Setup-x64" : $"HHub-Host-{version}-win-x64";
             string extension = release.Installer ? ".exe" : ".zip";
@@ -160,6 +173,21 @@ internal sealed class HostUpdates : IDisposable
             Changed?.Invoke();
         }
     }
+
+    private static string GetDownloadsDirectory()
+    {
+        var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        int result = SHGetKnownFolderPath(in downloads, 0x8000, 0, out nint path);
+        try
+        {
+            Marshal.ThrowExceptionForHR(result);
+            return Marshal.PtrToStringUni(path) ?? throw new IOException("Windows Downloads folder is unavailable.");
+        }
+        finally { Marshal.FreeCoTaskMem(path); }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid folder, uint flags, nint token, out nint path);
 
     public void Dispose() { Volatile.Write(ref _disposed, true); _request?.Cancel(); _request = null; _download?.Cancel(); Changed = null; }
 }

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,6 +10,15 @@ using Hhub.UnifiedHost;
 
 try
 {
+    if (args is ["benchmark-startup", var benchmarkProfile, var worker, var repetitions, .. var signers]
+        && int.TryParse(repetitions, NumberStyles.None, CultureInfo.InvariantCulture, out int iterations) && signers.Length > 0)
+    {
+        await StartupBenchmark.RunAsync(benchmarkProfile, worker, iterations, signers); return;
+    }
+    if (args is ["certify-local", var qaOutput, .. var candidates] && candidates.Length > 0)
+    {
+        StartupBenchmark.CertifyLocal(qaOutput, candidates); return;
+    }
     if (args is ["schema", var schemaOutput])
     {
         Directory.CreateDirectory(schemaOutput);
@@ -97,6 +107,7 @@ try
         Console.WriteLine("Simulation kit created. Its ephemeral private key was not saved."); return;
     }
     Console.Error.WriteLine("schema <directory> | certify <source> <output.hhub> <certificate.pfx> | certify-store <source> <output.hhub> <thumbprint> | install <package.hhub> <certificate.cer> <profile> [previous-signer ...] | verify <package.hhub> <certificate.cer> | test-kit <sample-output> <new-kit-directory>");
+    Console.Error.WriteLine("benchmark-startup <isolated-profile> <worker-exe> <iterations> <signer-sha256> [...] | certify-local <output> <payload-dir> [...]");
     Environment.ExitCode = 2;
 }
 catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; }

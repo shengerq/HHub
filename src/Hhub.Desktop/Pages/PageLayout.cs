@@ -10,20 +10,26 @@ namespace Hhub.Desktop.Pages;
 internal static class PageLayout
 {
     public const double HeadingRowHeight = 48;
+    public const double OverviewHeadingHeight = 42;
+    public const double OverviewContentGap = 2;
+    public const double DeviceHeadingHeight = 38;
+    public const double DeviceHeadingGap = 4;
+    public const double DeviceRowGap = 2;
     public const double NavigationRowHeight = 40;
     public const double ContentMaximumWidth = 1440;
     public const double SettingsRowHeight = 52;
     public const double SettingsRowGap = 3;
-    public static Thickness Inset => new(24, 0, 24, 16);
+    public static Thickness Inset => ContentInset(24);
+    public static Thickness ContentInset(double right, double top = 0) => new(right / 2, top, right, 16);
     public static Thickness SettingsRowPadding => new(16, 8, 16, 8);
 
     public static double ContentWidth(double viewportWidth)
     {
-        double inset = HorizontalInset(viewportWidth);
-        return Math.Max(0, Math.Min(viewportWidth, ContentMaximumWidth) - 2 * inset);
+        var inset = ContentInset(HorizontalInset(viewportWidth));
+        return Math.Max(0, Math.Min(viewportWidth, ContentMaximumWidth) - inset.Left - inset.Right);
     }
 
-    public static double HorizontalInset(double viewportWidth) => Math.Min(Inset.Left, viewportWidth * 0.07);
+    public static double HorizontalInset(double viewportWidth) => Math.Min(Inset.Right, viewportWidth * 0.07);
 
     public static double WideInset(double viewportWidth) => viewportWidth < 900 ? 8 : viewportWidth < 1100 ? 12 : 16;
 
@@ -65,6 +71,14 @@ internal static class PageLayout
         VerticalAlignment = VerticalAlignment.Center,
         Style = (Style)Application.Current.Resources["PageHeadingStyle"]
     };
+
+    public static TextBlock CenteredHeadingText(string title)
+    {
+        var text = HeadingText(title);
+        // Center the visible glyphs within the heading rather than the font line box.
+        text.RenderTransform = new TranslateTransform { Y = -3 };
+        return text;
+    }
 
     public static TextBlock SecondaryHeadingText(string title) => new()
     {

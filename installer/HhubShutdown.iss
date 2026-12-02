@@ -10,11 +10,18 @@ function OpenProcess(Access: Cardinal; Inherit: Boolean; ProcessId: Cardinal): T
   external 'OpenProcess@kernel32.dll stdcall';
 function QueryFullProcessImageName(Process: THandle; Flags: Cardinal; Name: String; var Size: Cardinal): Boolean;
   external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function PostHhubClose(Window: HWND; Message: Cardinal; WParam, LParam: LongWord): Boolean;
+  external 'PostMessageW@user32.dll stdcall';
+function WaitForHhubProcess(Process: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
 function RmStartSession(var Session: Cardinal; Flags: Cardinal; Key: String): Cardinal;
   external 'RmStartSession@rstrtmgr.dll stdcall';
 function RmRegisterResources(Session, Count: Cardinal; Files: TArrayOfString;
   ProcessCount, Processes, ServiceCount, Services: Cardinal): Cardinal;
   external 'RmRegisterResources@rstrtmgr.dll stdcall';
+function RmGetList(Session: Cardinal; var Needed, Count: Cardinal;
+  Processes: Cardinal; var RebootReasons: Cardinal): Cardinal;
+  external 'RmGetList@rstrtmgr.dll stdcall';
 function RmShutdown(Session, Flags, Callback: Cardinal): Cardinal;
   external 'RmShutdown@rstrtmgr.dll stdcall';
 function RmEndSession(Session: Cardinal): Cardinal;
@@ -45,9 +52,37 @@ begin
   end;
 end;
 
-function CloseLegacyHhub(Executable: String): Cardinal;
+function RequestUnifiedTrayExit(Executable: String): Boolean;
 var
-  Session: Cardinal;
+  Window: HWND;
+  Process: THandle;
+  ProcessId, Size: Cardinal;
+  Path: String;
+begin
+  Result := False;
+  Window := FindWindowByClassName('Hhub.Unified.Tray');
+  if Window = 0 then Exit;
+  if GetWindowThreadProcessId(Window, ProcessId) = 0 then Exit;
+  Process := OpenProcess($101000, False, ProcessId);
+  if Process = 0 then Exit;
+  try
+    Size := 32768;
+    Path := StringOfChar(#0, Size);
+    if not QueryFullProcessImageName(Process, 0, Path, Size) then Exit;
+    SetLength(Path, Size);
+    if CompareText(Path, Executable) <> 0 then Exit;
+    Log('Requesting shutdown of the verified Hhub tray window.');
+    if not PostHhubClose(Window, $0010, 0, 0) then Exit;
+    Result := WaitForHhubProcess(Process, 15000) = 0;
+    if not Result then Log('The Hhub tray did not finish closing in time.');
+  finally
+    CloseHandle(Process);
+  end;
+end;
+
+function InstalledExecutableInUse(Executable: String; Shutdown: Boolean): Cardinal;
+var
+  Session, Needed, Count, Reasons: Cardinal;
   Key: String;
   Files: TArrayOfString;
 begin
@@ -58,7 +93,16 @@ begin
     SetArrayLength(Files, 1);
     Files[0] := Executable;
     Result := RmRegisterResources(Session, 1, Files, 0, 0, 0, 0);
-    if Result = 0 then Result := RmShutdown(Session, 0, 0);
+    if Result <> 0 then Exit;
+    Needed := 0;
+    Count := 0;
+    Reasons := 0;
+    Result := RmGetList(Session, Needed, Count, 0, Reasons);
+    if Result = 234 then
+    begin
+      Log(Format('Restart Manager found %d running Hhub process(es).', [Needed]));
+      if Shutdown then Result := RmShutdown(Session, 0, 0);
+    end;
   finally
     RmEndSession(Session);
   end;
@@ -88,8 +132,18 @@ begin
   end else begin
     if CheckForMutexes(MutexName) then Executable := LegacyHhubPath(Executable);
     if FileExists(Executable) then begin
-      Log('Requesting legacy Hhub shutdown through Restart Manager.');
-      LegacyResult := CloseLegacyHhub(Executable);
+      if RequestUnifiedTrayExit(Executable) then
+      begin
+        // The tray signals its services and plug-in workers as it closes.
+        for Attempt := 1 to 40 do
+        begin
+          LegacyResult := InstalledExecutableInUse(Executable, False);
+          if LegacyResult <> 234 then Break;
+          Sleep(250);
+        end;
+      end;
+      Log('Checking for any remaining installation processes through Restart Manager.');
+      LegacyResult := InstalledExecutableInUse(Executable, True);
       if LegacyResult <> 0 then begin
         Log(Format('Restart Manager result: %d', [LegacyResult]));
         Result := '旧版 Hhub 未能正常关闭。请从托盘退出后重试。';

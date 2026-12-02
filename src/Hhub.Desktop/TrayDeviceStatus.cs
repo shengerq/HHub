@@ -22,8 +22,8 @@ internal static class TrayDeviceStatus
             if (!hasBattery && !hasVariables) continue;
             try
             {
-                var (store, plugins) = await lab.RegisterAsync(item => item.Id == definition.Id).WaitAsync(token);
-                if (plugins is not [var plugin] || File.Exists(Path.Combine(plugin.Directory, "tray-battery.exe"))) continue;
+                var (store, plugin) = await lab.ResolveWorkerAsync(definition.Id, token);
+                if (plugin is null || File.Exists(Path.Combine(plugin.Directory, "tray-battery.exe"))) continue;
                 await using var worker = await lab.LeaseWorkerAsync(store, plugin, token,
                     TimeSpan.FromSeconds(3), overviewOnly: true);
                 var session = worker.Session;

@@ -32,6 +32,21 @@ internal sealed partial class DevicePluginSettings : StackPanel
         string? Title = null, bool Detail = false, bool Plain = false, bool HideLabel = false, bool Prompt = false,
         bool Curve = false, string? LimitsFrom = null, string? Unit = null, bool TightSpacing = false);
     private sealed record Option(int Value, string Name);
+    internal sealed record RemoteOption(int Value, string Name);
+    internal sealed record RemoteRow(string Id, string Name, string Section, string Control, bool DeviceWritable,
+        RemoteOption[] Options, string? OptionsFrom, string? EnabledWhen, double? Minimum, double? Maximum,
+        double Step, RemoteOption? Alternate, string? Unit, bool Wrapped)
+    {
+        internal const string AxisTable = "axis-table";
+
+        internal RemoteOption[] CurrentOptions(IReadOnlyDictionary<string, JsonElement> values) =>
+            OptionsFrom is not null && values.GetValueOrDefault(OptionsFrom) is { ValueKind: JsonValueKind.Array } dynamic
+                ? PluginApi.Read<RemoteOption[]>(dynamic.GetRawText()) : Options;
+
+        internal bool CanWrite(IReadOnlyDictionary<string, JsonElement> values) =>
+            DeviceWritable && Control != "readout" &&
+            (EnabledWhen is null || values.GetValueOrDefault(EnabledWhen).ValueKind == JsonValueKind.True);
+    }
     private readonly FrameworkElement? _displayOptions;
     private readonly int _displayOptionsSection;
     private sealed record Field(string Id, string Label, Option[]? Options = null, string? OptionsFrom = null,
@@ -47,7 +62,9 @@ internal sealed partial class DevicePluginSettings : StackPanel
     private readonly string _directory;
     private readonly string? _dataDirectory;
     private readonly StackPanel _tabs = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-    private readonly StackPanel _body = new() { Spacing = PageLayout.SettingsRowGap };
+    internal const double DeviceRowGap = 2;
+    private const double ChoiceLayoutHeight = 40;
+    private readonly StackPanel _body = new() { Spacing = DeviceRowGap };
     private readonly Dictionary<string, Action> _updates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Action> _headerUpdates = new(StringComparer.Ordinal);
     private IReadOnlyDictionary<string, JsonElement> _values = new Dictionary<string, JsonElement>();
@@ -61,6 +78,9 @@ internal sealed partial class DevicePluginSettings : StackPanel
     private readonly List<FrameworkElement> _headerControls = [];
     public bool KeepActive { get; }
     public string? PageTitle { get; }
+    public int SelectedTab => _body.Tag is int tab ? tab : 0;
+
+    public void RestoreTab(int tab) => Select(Math.Clamp(tab, 0, _sections.Length - 1));
 
     public static int ReadShortcutOrder(string directory)
     {
@@ -113,6 +133,35 @@ internal sealed partial class DevicePluginSettings : StackPanel
             var image = new FileInfo(Path.Combine(directory, asset));
             return image.Exists && image.Length <= 384 * 1024 ? image.FullName : null;
         }
+    }
+
+    internal static RemoteRow[] ReadRemoteRows(string directory, PluginDefinition plugin)
+    {
+        var definition = new FileInfo(Path.Combine(directory, "device-page.json"));
+        if (!definition.Exists || definition.Length > 64 * 1024) return [];
+        var layout = PluginApi.Read<Layout>(File.ReadAllText(definition.FullName));
+        var capabilities = plugin.Capabilities.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        return (layout.Header ?? []).Select(row => (Section: "", Row: row))
+            .Concat(layout.Sections.SelectMany(section => section.Rows.Concat(section.Toolbar ?? [])
+                .Concat(section.Aside ?? []).Concat((section.Subpages ?? []).SelectMany(subpage => subpage.Rows))
+                .Select(row => (Section: section.Name, Row: row))))
+            .Where(item => item.Row.Control is "choice" or "toggle" or "slider" or "text" or "readout" or RemoteRow.AxisTable
+                && capabilities.ContainsKey(item.Row.Id))
+            .DistinctBy(item => item.Row.Id, StringComparer.Ordinal).Take(96)
+            .Select(item =>
+            {
+                var row = item.Row;
+                var capability = capabilities[row.Id];
+                bool wrapped = capability.Value is { Type: "array", MaxItems: 1, Items: not null };
+                var schema = wrapped ? capability.Value.Items! : capability.Value;
+                bool editable = capability.Writable && capability.Persistence == "device" && row.Context is null
+                    && (row.Control, schema.Type) is ("choice", "integer") or ("toggle", "boolean")
+                        or ("slider", "integer" or "number") or ("text", "string") or (RemoteRow.AxisTable, "object");
+                return new RemoteRow(row.Id, row.Title ?? capability.Name, item.Section, row.Control, editable,
+                    (row.Options ?? []).Select(option => new RemoteOption(option.Value, option.Name)).ToArray(),
+                    row.OptionsFrom, row.EnabledWhen, row.Minimum ?? schema.Minimum, schema.Maximum,
+                    row.Step, row.Alternate is { } alternate ? new(alternate.Value, alternate.Name) : null, row.Unit, wrapped);
+            }).ToArray();
     }
 
     public static DevicePluginSettings? Open(string directory, string? dataDirectory, PluginDefinition plugin,
@@ -404,7 +453,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
         _body.Tag = index;
         ReleaseSection();
         var section = _sections[index];
-        var content = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+        var content = new StackPanel { Spacing = DeviceRowGap };
         if (section.Hint is { Length: > 0 } hint)
             content.Children.Add(new TextBlock { Text = hint, TextWrapping = TextWrapping.Wrap,
                 Style = (Style)Application.Current.Resources["DashboardDetailStyle"] });
@@ -430,8 +479,8 @@ internal sealed partial class DevicePluginSettings : StackPanel
                 var primary = content;
                 if (section.Aside is { } aside)
                 {
-                    primary = new StackPanel { Spacing = PageLayout.SettingsRowGap };
-                    var secondary = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+                    primary = new StackPanel { Spacing = DeviceRowGap };
+                    var secondary = new StackPanel { Spacing = DeviceRowGap };
                     bool separate = section.PanelStyle == "separate";
                     var columns = new Grid { ColumnSpacing = 14, RowSpacing = 8 };
                     var primaryWidth = new ColumnDefinition { Width = new GridLength(320) };
@@ -524,7 +573,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
     private void AddSubpages(StackPanel parent, Subpage[] pages)
     {
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        var page = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+        var page = new StackPanel { Spacing = DeviceRowGap };
         parent.Children.Add(new ScrollViewer { Content = tabs, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
         parent.Children.Add(page);
@@ -556,7 +605,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
 
     private void AddSectionRows(StackPanel content, Row[] rows, string? editLabel = null)
     {
-        var details = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+        var details = new StackPanel { Spacing = DeviceRowGap };
         var editor = editLabel is null ? null : new Expander
         {
             Header = editLabel, Content = details, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -571,7 +620,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
             {
                 AddRow(row, destination, _updates, openEditor: editor is null ? null : () => editor.IsExpanded = true);
                 if (row.TightSpacing && destination.Children.LastOrDefault() is FrameworkElement element)
-                    element.Margin = new Thickness(0, -PageLayout.SettingsRowGap / 2, 0, -PageLayout.SettingsRowGap / 2);
+                    element.Margin = new Thickness(0, -DeviceRowGap / 2, 0, -DeviceRowGap / 2);
                 i++;
                 continue;
             }
@@ -589,7 +638,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
             group.SizeChanged += (_, args) =>
             {
                 bool compact = args.NewSize.Width < count * 220;
-                group.RowSpacing = compact ? PageLayout.SettingsRowGap : 0;
+                group.RowSpacing = compact ? DeviceRowGap : 0;
                 for (int j = 0; j < count; j++)
                 {
                     var cell = (StackPanel)group.Children[j];
@@ -761,9 +810,11 @@ internal sealed partial class DevicePluginSettings : StackPanel
         if (width is { } requestedWidth) controls.Width = requestedWidth;
         bool showCaption = showLabel && !row.HideLabel && row.Control != "command" && !(row.Plain && row.Control == "text");
         bool inline = showCaption && row.Control is not ("axis-table" or "fields" or "key-grid" or "equalizer");
+        Grid? editorLine = null;
         if (inline)
         {
-            var line = new Grid { ColumnSpacing = dense ? 6 : 12, MinHeight = 32 };
+            var line = new Grid { ColumnSpacing = dense ? 6 : 12, MinHeight = compact ? 32 : ChoiceLayoutHeight };
+            editorLine = line;
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = toolbar ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = toolbar ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
             controls.VerticalAlignment = VerticalAlignment.Center;
@@ -780,23 +831,42 @@ internal sealed partial class DevicePluginSettings : StackPanel
             if (showCaption) content.Children.Add(caption);
             content.Children.Add(controls);
         }
-        if (!compact) content.Children.Add(status);
-        host.Children.Add(compact || row.Plain ? content : new Border
+        if (!compact)
         {
-            Style = (Style)Application.Current.Resources["DashboardCardStyle"],
-            MinHeight = PageLayout.SettingsRowHeight,
-            Padding = PageLayout.SettingsRowPadding,
-            Child = content
-        });
+            if (inline) caption.Children.Add(status);
+            else content.Children.Add(status);
+        }
+        if (compact || row.Plain)
+        {
+            host.Children.Add(content);
+        }
+        else
+        {
+            var cardContent = new Grid { MinHeight = ChoiceLayoutHeight };
+            cardContent.Children.Add(content);
+            host.Children.Add(new Border
+            {
+                Style = (Style)Application.Current.Resources["DashboardCardStyle"],
+                Padding = new Thickness(12, 8, 12, 8),
+                Child = cardContent
+            });
+        }
         JsonElement last = default;
         JsonElement lastContext = default;
         string? lastTarget = null;
         bool updating = false;
+        bool saving = false;
         bool HasReading(JsonElement value) => value.ValueKind != JsonValueKind.Undefined
             && (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 0);
-        bool Ready() => !_busy && _target is not null && capability.Writable
+        bool Available() => _target is not null && capability.Writable
             && (HasReading(last) || row.AllowUnset && last.ValueKind != JsonValueKind.Undefined)
             && (row.EnabledWhen is null || _values.GetValueOrDefault(row.EnabledWhen).ValueKind == JsonValueKind.True);
+        bool Ready() => !_busy && Available();
+        controls.PreviewKeyDown += (_, args) =>
+        {
+            if (saving && args.Key is not (Windows.System.VirtualKey.Tab or Windows.System.VirtualKey.Escape))
+                args.Handled = true;
+        };
         async Task Save(JsonElement value)
         {
             if (!Ready() || updating || SettingsValueEquals(last, value)) return;
@@ -807,6 +877,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
                 return;
             }
             _busy = true;
+            saving = true;
             if (_artwork?.ValueFrom == row.Id) _previewArtwork = ArtworkChoice(value);
             status.Text = row.ConfirmedWrite ? "等待设备确认…" : "正在写入并回读…";
             status.Visibility = Visibility.Visible;
@@ -829,6 +900,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
             finally
             {
                 _busy = false;
+                saving = false;
                 _previewArtwork = null;
                 last = default;
                 UpdateControls();
@@ -840,7 +912,7 @@ internal sealed partial class DevicePluginSettings : StackPanel
         switch (row.Control)
         {
             case "command":
-                var run = new Button { Content = label.Text };
+                var run = new Button { Content = label.Text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"] };
                 controls.Children.Add(run);
                 run.Click += async (_, _) =>
                 {
@@ -858,12 +930,13 @@ internal sealed partial class DevicePluginSettings : StackPanel
             case "choice":
                 var picker = new ComboBox
                 {
-                    MinWidth = row.ControlWidth is null && !toolbar ? dense ? 98 : 125 : 0,
-                    HorizontalAlignment = row.ControlWidth is null && !toolbar ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MinWidth = row.ControlWidth is null && !toolbar ? dense ? 98 : 130 : 0,
+                    HorizontalAlignment = row.ControlWidth is null && !toolbar ? HorizontalAlignment.Right : HorizontalAlignment.Stretch,
                     DisplayMemberPath = nameof(Option.Name)
                 };
                 AutomationProperties.SetName(picker, capability.Name);
-                controls.Children.Add(picker);
+                controls.Children.Add(new Grid { Height = ChoiceLayoutHeight, Children = { picker } });
                 picker.SelectionChanged += async (_, _) =>
                 {
                     if (picker.SelectedItem is Option option) await Save(Element(new[] { option.Value }));
@@ -881,6 +954,8 @@ internal sealed partial class DevicePluginSettings : StackPanel
             case "toggle":
                 var toggle = NativeSwitch();
                 toggle.HorizontalAlignment = HorizontalAlignment.Right;
+                // The template reserves 12 units after the visible track.
+                toggle.RenderTransform = new Microsoft.UI.Xaml.Media.TranslateTransform { X = 12 };
                 if (showCaption) AutomationProperties.SetLabeledBy(toggle, label);
                 else AutomationProperties.SetName(toggle, label.Text);
                 if (row.HideLabel) ToolTipService.SetToolTip(toggle, label.Text);
@@ -905,13 +980,22 @@ internal sealed partial class DevicePluginSettings : StackPanel
                     var alternateLabel = new TextBlock { Text = row.Alternate!.Name, VerticalAlignment = VerticalAlignment.Center };
                     var mode = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                     mode.Children.Add(alternateLabel);
+                    alternateValue.Width = 40;
                     mode.Children.Add(alternateValue);
                     AutomationProperties.SetLabeledBy(alternateValue, alternateLabel);
                     alternateValue.Toggled += async (_, _) =>
                     {
                         if (!updating) await Save(Element(new[] { alternateValue.IsOn ? row.Alternate.Value : lastNumeric }));
                     };
-                    inputRow.Children.Add(mode);
+                    if (row.Control == "slider" && editorLine is not null && !toolbar)
+                    {
+                        editorLine.ColumnDefinitions.Insert(1, new ColumnDefinition { Width = GridLength.Auto });
+                        Grid.SetColumn(controls, 2);
+                        Grid.SetColumn(mode, 1);
+                        mode.VerticalAlignment = VerticalAlignment.Center;
+                        editorLine.Children.Add(mode);
+                    }
+                    else inputRow.Children.Add(mode);
                 }
                 var field = new Grid { ColumnSpacing = 6 };
                 Grid.SetColumn(field, 1);
@@ -925,13 +1009,13 @@ internal sealed partial class DevicePluginSettings : StackPanel
                 if (row.Control == "slider")
                 {
                     field.ColumnDefinitions.Add(new ColumnDefinition());
-                    field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
                     var slider = new Slider
                     {
                         Minimum = minimum, Maximum = maximum, StepFrequency = row.Step, SmallChange = row.Step,
                         SnapsTo = SliderSnapsTo.StepValues, IsThumbToolTipEnabled = false
                     };
-                    var sliderValue = new TextBlock { MinWidth = 28, VerticalAlignment = VerticalAlignment.Center,
+                    var sliderValue = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
                         TextAlignment = TextAlignment.Right, Style = (Style)Application.Current.Resources["DashboardDetailStyle"] };
                     Grid.SetColumn(sliderValue, 1);
                     field.Children.Add(slider);
@@ -994,7 +1078,8 @@ internal sealed partial class DevicePluginSettings : StackPanel
                     var editor = new StackPanel { Spacing = 8 };
                     var saveText = SaveButton(editor, input);
                     var flyout = new Flyout { Content = editor };
-                    var open = new Button { Content = label.Text, Flyout = flyout };
+                    var open = new Button { Content = label.Text, Flyout = flyout,
+                        Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
                     controls.Children.Add(open);
                     flyout.Opened += (_, _) => { input.Text = ""; input.Focus(FocusState.Programmatic); };
                     saveText.Click += async (_, _) =>
@@ -1070,8 +1155,10 @@ internal sealed partial class DevicePluginSettings : StackPanel
                 if (capability.Writable)
                 {
                     controls.IsHitTestVisible = Ready();
-                    SetControlsEnabled(controls, Ready());
-                    updateEditable?.Invoke(Ready());
+                    // An editor that is saving stays enabled for WinUI focus. Pointer and edit keys are paused.
+                    bool enabled = (!_busy || saving) && Available();
+                    SetControlsEnabled(controls, enabled);
+                    updateEditable?.Invoke(enabled);
                     if (!HasReading(value) && !_busy && !row.AllowUnset)
                     {
                         status.Text = _target is null ? "" : "当前设备没有返回可写入的读数。";

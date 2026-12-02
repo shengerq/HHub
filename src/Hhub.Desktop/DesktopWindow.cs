@@ -21,7 +21,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
     private const string TrayExitProperty = "Hhub.Rebuild.Tray.Exiting";
     private const string DesktopProperty = "Hhub.Rebuild.Desktop";
     private const double SidebarLeftInset = 6;
-    private const double SidebarRightInset = 4;
+    private const double SidebarRightInset = 2;
     private const double SidebarIconSlot = 36;
     private const double SidebarNavigationIconSize = 18;
     private const double SidebarLogoSize = 28;
@@ -47,8 +47,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
     private readonly ColumnDefinition _sidebarColumn = new() { Width = new GridLength(SidebarExpandedWidth) };
     private readonly List<TextBlock> _navigationLabels = [];
     private readonly TextBlock _brand = new() { Text = "HHub", VerticalAlignment = VerticalAlignment.Center };
-    private readonly string _settingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hhub-Rebuild", "theme.txt");
+    private readonly string _settingsPath = Path.Combine(PluginPreferences.Root, "theme.txt");
     private bool _closing;
     private readonly CancellationTokenSource _windowLifetime = new();
     private bool _sidebarCollapsed;
@@ -70,10 +69,8 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
     private readonly SceneDeviceConfigurations _sceneConfigurations;
     private CancellationTokenSource? _sceneActivation;
     private string? _sceneStatus;
-    private int _mountedPage = -1;
     private readonly PeripheralInventory _inventory;
     private readonly HostUpdates _updates = new();
-    private readonly Action _previewUpdateNotice;
     private int _sceneRevision;
 
     public bool ExitWithWindow => !_minimizingToTray && !_closeToTray;
@@ -142,7 +139,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
             IsHitTestVisible = false, Visibility = Visibility.Collapsed
         };
         ((Grid)settingsItem.Content).Children.Add(updateIcon);
-        var readNotes = new Button { Content = "查看更新日志" };
+        var readNotes = new Button { Content = "更新提示" };
         var updateNotice = new InfoBar
         {
             Severity = InfoBarSeverity.Informational, IsClosable = true, ActionButton = readNotes,
@@ -152,24 +149,19 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         Grid.SetColumn(updateNotice, 1);
         Grid.SetRow(updateNotice, 1);
         _layout.Children.Add(updateNotice);
-        bool previewNotice = false;
-        _previewUpdateNotice = () =>
-        {
-            previewNotice = _updates.Offer is null;
-            updateNotice.Title = previewNotice ? $"预览 · HHub {HostReleaseFeed.CurrentVersion} 可用"
-                : $"HHub {_updates.Offer!.Tag.TrimStart('v')} 可用";
-            updateNotice.IsOpen = true;
-        };
         readNotes.Click += async (_, _) =>
         {
             updateNotice.IsOpen = false;
-            if (previewNotice && _layout.XamlRoot is { } root)
+            if (_updates.Offer is { } offer && _layout.XamlRoot is { } root)
             {
-                await SettingsPage.ShowCurrentNotesAsync(root);
-                return;
+                if (await SettingsPage.ShowUpdateNotesAsync(root, HostReleaseFeed.CurrentVersion, offer.Tag,
+                    offer.Changes ?? [new(offer.Tag, offer.Notes)]) == ContentDialogResult.Primary)
+                {
+                    if (settings.SelectedIndex == 0) ShowPage(3, showUpdates: true);
+                    else settings.SelectedIndex = 0;
+                    await _updates.DownloadAsync(offer);
+                }
             }
-            if (settings.SelectedIndex == 0) ShowPage(3, showUpdates: true);
-            else settings.SelectedIndex = 0;
         };
         string? shownVersion = null;
         void ShowUpdateIndicator()
@@ -186,7 +178,6 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
             }
             if (shownVersion == offer.Tag) return;
             shownVersion = offer.Tag;
-            previewNotice = false;
             updateNotice.Title = $"HHub {offer.Tag.TrimStart('v')} 可用";
             updateNotice.IsOpen = true;
         }
@@ -243,21 +234,40 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         ExtendsContentIntoTitleBar = true;
         var dragRegion = AddTitleBar();
         Content = _layout;
+        if (Environment.GetCommandLineArgs().Contains("--preview-update-notice", StringComparer.Ordinal))
+        {
+            _layout.Loaded += ShowPreview;
+        }
+
+        async void ShowPreview(object sender, RoutedEventArgs args)
+        {
+            _layout.Loaded -= ShowPreview;
+            await SettingsPage.ShowUpdateNotesAsync(_layout.XamlRoot, HostReleaseFeed.CurrentVersion, "0.7.7",
+            [
+                new("0.7.7", "• 更新提示按版本汇总日志。\n• 改善长日志的滚动阅读体验。"),
+                new("0.7.6", "• 优化设备页的设置行对齐。\n• 修复插件列表状态刷新。"),
+                new("0.7.5", "• 调整设置卡片间距。\n• 将开源许可和协议文件归入同一区域。")
+            ], preview: true);
+        }
         EnablePluginDrop();
         ApplyBackdrop();
         SetTitleBar(dragRegion);
         AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
         ApplyCaptionTheme();
+        var resume = LoadNavigation(restoredPage);
+        if (resume is not null) _positions.Add(resume.Route, resume.Position);
         int initialPage = restoredPage ?? (previewPlugins ? 2 : 0);
         if (initialPage == 3) settings.SelectedIndex = 0;
         else navigation.SelectedIndex = initialPage;
         SetSidebarCollapsed(_sidebarCollapsed, save: false);
         _foregroundScenes.SetEnabled(_automaticScenes);
         _ = LoadSceneRulesAsync();
-        _ = LoadPluginShortcutsAsync(shortcuts);
-        _ = CheckUpdatesWhileOpenAsync(_windowLifetime.Token);
-        if (_pluginLab is { } lab) _ = lab.MaintainLongRunningAsync(_windowLifetime.Token);
+        var shortcutsLoaded = LoadPluginShortcutsAsync(shortcuts);
+        if (resume is { Route.Kind.Length: > 0 }) _ = RestoreChildAsync(resume, shortcuts, shortcutsLoaded);
+        if (!PluginPreferences.Isolated) _ = CheckUpdatesWhileOpenAsync(_windowLifetime.Token);
+        if (_pluginLab is { HasTrayConnection: false } lab)
+            _ = lab.MaintainLongRunningAsync(_windowLifetime.Token);
 
         AppWindow.Changed += (_, args) =>
         {
@@ -291,6 +301,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         Closed += (_, _) =>
         {
             _closing = true;
+            SaveNavigation();
             _windowLifetime.Cancel();
             _foregroundScenes.Dispose();
             _sceneActivation?.Cancel();
@@ -308,12 +319,6 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
 
     private void ApplyEfficiencyMode()
     {
-        try
-        {
-            using var process = System.Diagnostics.Process.GetCurrentProcess();
-            ProcessEfficiency.SetWindowsMode(process, _efficiencyInTray);
-        }
-        catch (System.ComponentModel.Win32Exception error) { System.Diagnostics.Trace.WriteLine(error); }
         _pluginLab?.SetEfficiencyMode(_efficiencyInTray);
     }
 
@@ -539,12 +544,9 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
 
     private void ShowPluginPage(string pluginId)
     {
-        if (_closing || _pluginLab is null || _viewport.Content is PluginsPage page && page.IsShortcutPage(pluginId)) return;
-        nint tray = FindWindow(TrayWindowClass, null);
-        if (tray != 0) PostMessage(tray, RememberPage, (nuint)Environment.ProcessId, 2);
-        RemoveCurrentPage();
-        _viewport.Content = new PluginsPage(null, _viewport, _pluginLab, openPluginId: pluginId, inventory: _inventory);
-        FinishNavigation();
+        var route = new Route(2, "plugin", pluginId);
+        if (_closing || _pluginLab is null || route == _route) return;
+        MountPage(route, tab => new PluginsPage(null, _viewport, _pluginLab, openPluginId: pluginId, inventory: _inventory, initialTab: tab));
     }
 
     private void ApplyCaptionTheme()
@@ -560,36 +562,30 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
     private void ShowPage(int index, int direction = 0, bool showUpdates = false, ScenesPage.EditorDraft? sceneDraft = null)
     {
         if (_closing) return;
-        if (_mountedPage == index && _viewport.Content is not PluginsPage { HasLivePage: true })
+        var route = new Route(index);
+        if (_route == route && _viewport.Content is not PluginsPage { HasLivePage: true })
         {
             if (showUpdates && _viewport.Content is SettingsPage settings) settings.ShowUpdates();
             return;
         }
-        nint tray = FindWindow(TrayWindowClass, null);
-        if (tray != 0) PostMessage(tray, RememberPage, (nuint)Environment.ProcessId, index);
-        RemoveCurrentPage();
-        _mountedPage = index;
-        _viewport.Content = index switch
+        MountPage(route, tab => index switch
         {
             0 => new SystemPage(_pluginLab, _inventory, () => ShowMonitorDetails(), ShowDevicePlugin, ApplyDeviceScene, ShowDevicesPage),
             1 => new ScenesPage(() => _viewport.ChangeView(null, 0, null, disableAnimation: true), _inventory,
                 _scenes, UpdateSceneRules, _foregroundScenes, _sceneConfigurations, ShowDevicePlugin,
                 windowHandle: WinRT.Interop.WindowNative.GetWindowHandle(this), resumeDraft: sceneDraft),
             2 => new PluginsPage(_previewPlugins ? _pluginPreview ??= new PluginPreview() : null, _viewport, _pluginLab,
-                openMonitor: provider => ShowMonitorDetails(provider), inventory: _inventory),
-            3 => new SettingsPage(_layout.RequestedTheme, this, _updates, _pluginLab, _previewUpdateNotice, showUpdates),
-            _ => null
-        };
+                openMonitor: provider => ShowMonitorDetails(provider), inventory: _inventory, initialTab: tab),
+            3 => new SettingsPage(_layout.RequestedTheme, this, _updates, _pluginLab, showUpdates, tab),
+            _ => throw new ArgumentOutOfRangeException(nameof(index))
+        }, direction);
         if (_viewport.Content is ScenesPage scenes) scenes.ShowActivationStatus(_sceneStatus);
-        FinishNavigation(direction);
     }
 
     private void ShowDevicesPage()
     {
         if (_closing) return;
-        RemoveCurrentPage();
-        _viewport.Content = new DeviceManagementPage(_inventory, () => ShowPage(0, direction: -1));
-        FinishNavigation(direction: 1);
+        MountPage(new(0, "devices"), _ => new DeviceManagementPage(_inventory, () => ShowPage(0, direction: -1)), direction: 1);
     }
 
     private void ShowMonitorDetails(string? provider = null)
@@ -597,9 +593,8 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         int parent = provider is null ? 0 : 2;
         if (_closing || _pluginLab is null || (parent == 0 ? _viewport.Content is not SystemPage : _viewport.Content is not PluginsPage))
             return;
-        RemoveCurrentPage();
-        _viewport.Content = new MonitorDetailsPage(_pluginLab, () => ShowPage(parent, direction: -1), provider);
-        FinishNavigation(direction: 1);
+        MountPage(new(parent, "monitor", provider), tab =>
+            new MonitorDetailsPage(_pluginLab, () => ShowPage(parent, direction: -1), provider, tab), direction: 1);
     }
 
     private void ShowDevicePlugin(Hhub.PluginContracts.ConnectedPeripheral device)
@@ -607,20 +602,9 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         if (_closing || _pluginLab is null || _viewport.Content is not (SystemPage or ScenesPage)) return;
         int parent = _viewport.Content is ScenesPage ? 1 : 0;
         var sceneDraft = (_viewport.Content as ScenesPage)?.CaptureDraft();
-        double offset = _viewport.VerticalOffset;
-        RemoveCurrentPage();
-        void Return()
-        {
-            ShowPage(parent, direction: -1, sceneDraft: sceneDraft);
-            if (parent == 1)
-            {
-                _viewport.UpdateLayout();
-                _viewport.ChangeView(null, offset, null, disableAnimation: true);
-            }
-        }
-        _viewport.Content = new PluginsPage(null, _viewport, _pluginLab, device, Return, inventory: _inventory,
-            deviceParent: parent == 0 ? "首页" : "场景");
-        FinishNavigation(direction: 1);
+        MountPage(new(parent, "device", device.Id), tab => new PluginsPage(null, _viewport, _pluginLab, device,
+            () => ShowPage(parent, direction: -1, sceneDraft: sceneDraft), inventory: _inventory,
+            deviceParent: parent == 0 ? "首页" : "场景", initialTab: tab), direction: 1);
     }
 
     private void FinishNavigation(int direction = 0)
@@ -648,13 +632,9 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
 
     private void RemoveCurrentPage()
     {
-        _mountedPage = -1;
-        if (_viewport.Content is PluginsPage plugins) plugins.ClosePage();
-        if (_viewport.Content is ScenesPage scenes) scenes.ClosePage();
-        if (_viewport.Content is SystemPage home) home.ClosePage();
-        if (_viewport.Content is MonitorDetailsPage monitor) monitor.ClosePage();
-        if (_viewport.Content is SettingsPage settings) settings.ClosePage();
-        if (_viewport.Content is DeviceManagementPage devices) devices.ClosePage();
+        _cancelPositionRestore?.Invoke();
+        if (!_closing) RememberPosition();
+        if (_viewport.Content is IDesktopPage current) current.ClosePage();
         _viewport.Content = null;
     }
 

@@ -5,12 +5,19 @@ using Microsoft.UI.Xaml.Media;
 using Hhub.PluginContracts;
 using Hhub.Core;
 using Windows.Storage.Pickers;
+using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 
 namespace Hhub.Desktop.Pages;
 
-internal sealed partial class ScenesPage : Grid
+internal sealed partial class ScenesPage : Grid, IDesktopPage
 {
     private const double TileGap = 6;
+    private sealed record ConfigurationDrag(string Target, SceneDeviceBinding Binding, bool Preview, uint PointerId);
+    private ConfigurationDrag? _configurationDrag;
+    private readonly List<Button> _sceneDropTiles = [];
+    private Button? _hoveredSceneTile;
+    private readonly Dictionary<string, Dictionary<string, SceneDeviceBinding>> _previewSceneBindings = new(StringComparer.Ordinal);
     private const double SectionGap = 6;
     private const double MaximumTileWidth = 109;
     private const double MinimumTileWidth = 48;
@@ -60,6 +67,12 @@ internal sealed partial class ScenesPage : Grid
         HorizontalAlignment = HorizontalAlignment.Center;
         VerticalAlignment = VerticalAlignment.Top;
         Children.Add(_body);
+        AddHandler(PointerMovedEvent, new PointerEventHandler(ConfigurationDragMoved), handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, new PointerEventHandler(ConfigurationDragReleased), handledEventsToo: true);
+        PointerCaptureLost += (_, args) =>
+        {
+            if (ReferenceEquals(args.OriginalSource, this)) ClearConfigurationDrag();
+        };
         AutomationProperties.SetLiveSetting(_notice, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(_activationNotice, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         _body.Children.Add(PageLayout.Heading("场景"));
@@ -71,7 +84,7 @@ internal sealed partial class ScenesPage : Grid
     {
         Loaded -= LoadScenes;
         if (_closed) return;
-        _inventory.Subscribe(ShowInventory);
+        _inventory.SubscribeForDeviceLayout(ShowInventory);
         using var load = new CancellationTokenSource();
         _load = load;
         try
@@ -97,7 +110,7 @@ internal sealed partial class ScenesPage : Grid
         if (width > 0)
         {
             double inset = PageLayout.WideInset(width);
-            Padding = new Thickness(inset, 0, inset, PageLayout.Inset.Bottom);
+            Padding = PageLayout.ContentInset(inset);
             Width = width;
         }
         _arrangeTiles?.Invoke();
@@ -140,8 +153,10 @@ internal sealed partial class ScenesPage : Grid
         _editor = new CancellationTokenSource();
         var token = _editor.Token;
         _body.Children.Clear();
-        _body.Children.Add(PageLayout.Heading("场景"));
-        _body.Children.Add(_activationNotice);
+        var overview = new StackPanel { Spacing = PageLayout.OverviewContentGap };
+        var heading = new Grid { Height = PageLayout.OverviewHeadingHeight };
+        heading.Children.Add(PageLayout.CenteredHeadingText("场景"));
+        overview.Children.Add(heading);
         var tiles = new Grid { ColumnSpacing = TileGap, RowSpacing = TileGap,
             HorizontalAlignment = HorizontalAlignment.Left };
         for (int index = 0; index < _scenes.Count; index++)
@@ -149,10 +164,14 @@ internal sealed partial class ScenesPage : Grid
             int sceneIndex = index;
             var tile = Tile(_scenes[index].Name);
             tile.Click += (_, _) => ShowEditor(sceneIndex);
+            _sceneDropTiles.Add(tile);
+            UpdateSceneTileDescription(tile, sceneIndex);
             tiles.Children.Add(tile);
         }
 
-        var add = Tile("+");
+        var add = Tile("+", fontScale: 2);
+        // Center the visible plus, which sits below the midpoint of its font line box.
+        ((TextBlock)add.Content).RenderTransform = new Microsoft.UI.Xaml.Media.TranslateTransform { X = -0.5, Y = -6 };
         AutomationProperties.SetName(add, "新建场景");
         add.Click += (_, _) => ShowEditor(null);
         tiles.Children.Add(add);
@@ -182,13 +201,108 @@ internal sealed partial class ScenesPage : Grid
         }
         _arrangeTiles = ArrangeTiles;
         ArrangeTiles();
-        _body.Children.Add(tiles);
-        _body.Children.Add(PageLayout.Heading("设备"));
-
-        AddDeviceRows(device => ConfigurationDeviceRow(device, null, null, token));
+        overview.Children.Add(tiles);
+        _body.Children.Add(overview);
+        _body.Children.Add(_activationNotice);
         _body.Children.Add(_notice);
+        var devices = new StackPanel { Spacing = PageLayout.DeviceHeadingGap };
+        var deviceHeading = new Grid { Height = PageLayout.DeviceHeadingHeight };
+        deviceHeading.Children.Add(PageLayout.CenteredHeadingText("设备"));
+        devices.Children.Add(deviceHeading);
+        AddDeviceRows(device => ConfigurationDeviceRow(device, null, null, token), host: devices);
+        _body.Children.Add(devices);
         _notice.Visibility = Visibility.Collapsed;
         _resetScroll();
+    }
+
+    private void EnableConfigurationDrag(Button button, string target, SceneDeviceBinding binding,
+        bool preview, CancellationToken token)
+    {
+        Point start = default;
+        uint? pressedPointer = null;
+        button.AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
+        {
+            var point = args.GetCurrentPoint(this);
+            if (!point.Properties.IsLeftButtonPressed) return;
+            start = point.Position;
+            pressedPointer = point.PointerId;
+        }), handledEventsToo: true);
+        button.AddHandler(PointerMovedEvent, new PointerEventHandler((_, args) =>
+        {
+            if (_configurationDrag is not null || token.IsCancellationRequested) return;
+            var point = args.GetCurrentPoint(this);
+            if (point.PointerId != pressedPointer || !point.Properties.IsLeftButtonPressed) return;
+            if (Math.Abs(point.Position.X - start.X) < 6 && Math.Abs(point.Position.Y - start.Y) < 6) return;
+            pressedPointer = null;
+            if (!CapturePointer(args.Pointer))
+            {
+                button.ReleasePointerCapture(args.Pointer);
+                if (!CapturePointer(args.Pointer)) return;
+            }
+            _configurationDrag = new(target, binding, preview, point.PointerId);
+            ConfigurationDragMoved(this, args);
+        }), handledEventsToo: true);
+    }
+
+    private void ConfigurationDragMoved(object sender, PointerRoutedEventArgs args)
+    {
+        if (_configurationDrag is not { } drag || args.Pointer.PointerId != drag.PointerId) return;
+        Point position = args.GetCurrentPoint(this).Position;
+        var hovered = _sceneDropTiles.FirstOrDefault(tile => tile.TransformToVisual(this)
+            .TransformBounds(new Rect(0, 0, tile.ActualWidth, tile.ActualHeight)).Contains(position));
+        if (_hoveredSceneTile != hovered)
+        {
+            if (_hoveredSceneTile is not null) _hoveredSceneTile.Opacity = 1;
+            _hoveredSceneTile = hovered;
+            if (hovered is not null) hovered.Opacity = 0.72;
+        }
+        args.Handled = true;
+    }
+
+    private void ConfigurationDragReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (_configurationDrag is not { } drag || args.Pointer.PointerId != drag.PointerId) return;
+        ConfigurationDragMoved(sender, args);
+        int index = _hoveredSceneTile is { } hovered ? _sceneDropTiles.IndexOf(hovered) : -1;
+        ClearConfigurationDrag();
+        ReleasePointerCapture(args.Pointer);
+        if (index < 0 || index >= _scenes.Count || _closed) return;
+        var scene = _scenes[index];
+        if (drag.Preview)
+        {
+            if (!_previewSceneBindings.TryGetValue(scene.Name, out var preview))
+                _previewSceneBindings[scene.Name] = preview = new(StringComparer.Ordinal);
+            preview[drag.Target] = drag.Binding;
+        }
+        else
+        {
+            var bindings = new Dictionary<string, SceneDeviceBinding>(scene.DeviceConfigurations ?? new(), StringComparer.Ordinal)
+            {
+                [drag.Target] = drag.Binding
+            };
+            if (!SaveScene(index, scene with { DeviceConfigurations = bindings })) return;
+            _updateSceneRules(_scenes, null);
+        }
+        UpdateSceneTileDescription(_sceneDropTiles[index], index);
+        ShowNotice($"已将 {drag.Binding.DeviceName} 的「{SceneDeviceConfigurations.MenuLabel(drag.Binding.Configuration)}」绑定到「{scene.Name}」。");
+    }
+
+    private void ClearConfigurationDrag()
+    {
+        _configurationDrag = null;
+        if (_hoveredSceneTile is not null) _hoveredSceneTile.Opacity = 1;
+        _hoveredSceneTile = null;
+    }
+
+    private void UpdateSceneTileDescription(Button tile, int index)
+    {
+        var scene = _scenes[index];
+        var descriptions = (scene.DeviceConfigurations?.Values.AsEnumerable() ?? [])
+            .Concat(_previewSceneBindings.TryGetValue(scene.Name, out var preview) ? preview.Values : [])
+            .Select(binding => $"{binding.DeviceName} · {SceneDeviceConfigurations.MenuLabel(binding.Configuration)}");
+        var description = string.Join("\n", descriptions);
+        ToolTipService.SetToolTip(tile, description.Length == 0 ? null : description);
+        AutomationProperties.SetHelpText(tile, description);
     }
 
     private void ShowEditor(int? index, ScenePreview? draft = null)
@@ -404,6 +518,8 @@ internal sealed partial class ScenesPage : Grid
         _editor?.Dispose();
         _editor = null;
         _captureDraft = null;
+        ClearConfigurationDrag();
+        _sceneDropTiles.Clear();
         if (_showForeground is not null) _foreground.ForegroundApplicationChanged -= _showForeground;
         _showForeground = null;
         _updateDeviceRows = null;
@@ -412,9 +528,10 @@ internal sealed partial class ScenesPage : Grid
 
     private static bool IsStorageError(Exception error) => error is IOException or UnauthorizedAccessException;
 
-    private static Button Tile(string title)
+    private static Button Tile(string title, double fontScale = 1)
     {
         var heading = PageLayout.SecondaryHeadingText(title);
+        if (fontScale != 1) heading.FontSize *= fontScale;
         heading.TextTrimming = TextTrimming.CharacterEllipsis;
         heading.TextAlignment = TextAlignment.Center;
         return new Button
@@ -429,12 +546,12 @@ internal sealed partial class ScenesPage : Grid
         };
     }
 
-    private void AddDeviceRows(Func<ConnectedPeripheral, Border> render, Action? onUpdate = null)
+    private void AddDeviceRows(Func<ConnectedPeripheral, Border> render, Action? onUpdate = null, Panel? host = null)
     {
-        var rows = new StackPanel { Spacing = PageLayout.SettingsRowGap };
+        var rows = new StackPanel { Spacing = PageLayout.DeviceRowGap };
         var notice = new TextBlock { TextWrapping = TextWrapping.Wrap };
         rows.Children.Add(notice);
-        _body.Children.Add(rows);
+        (host ?? _body).Children.Add(rows);
         var cards = new Dictionary<string, (ConnectedPeripheral Device, Border Card)>(StringComparer.Ordinal);
         void Update()
         {
@@ -454,7 +571,8 @@ internal sealed partial class ScenesPage : Grid
                     && existing.Device.Name == device.Name && existing.Device.Category == device.Category
                     && Peripherals.ConnectionLabel(existing.Device) == Peripherals.ConnectionLabel(device)
                     && existing.Device.Artwork == device.Artwork
-                    && existing.Device.DeviceProvider == device.DeviceProvider)
+                    && existing.Device.DeviceProvider == device.DeviceProvider
+                    && existing.Device.HasDevicePlugin == device.HasDevicePlugin)
                 {
                     int current = rows.Children.IndexOf(existing.Card);
                     if (current != index + 1)

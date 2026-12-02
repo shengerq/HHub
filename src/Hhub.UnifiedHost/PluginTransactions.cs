@@ -7,7 +7,8 @@ namespace Hhub.UnifiedHost;
 
 public sealed partial class PluginStore
 {
-    private async Task<InstalledPackage> InstallTransactionAsync(string source, Func<InstalledPackage, Task>? verifyUpdate, string? expectedArchiveHash)
+    private async Task<InstalledPackage> InstallTransactionAsync(string source, Func<InstalledPackage, Task>? verifyUpdate,
+        string? expectedArchiveHash, bool reuseIdenticalPackage)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         string staging = Path.Combine(Root, "staging", Guid.NewGuid().ToString("N"));
@@ -25,13 +26,16 @@ public sealed partial class PluginStore
             if (expectedArchiveHash is not null && !verified.Sha256.Equals(expectedArchiveHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("plugin.archive-changed");
             string id = verified.Definition.Id;
-            using var session = AcquirePluginLease(id);
             string pluginRoot = Path.Combine(Root, "plugins", id);
             if (Directory.Exists(pluginRoot)) EnsurePlainDirectory(pluginRoot);
             string pendingPath = Path.Combine(pluginRoot, "pending.json");
             if (File.Exists(pendingPath)) throw new InvalidDataException("plugin.update-recovery-required");
             string receiptPath = Path.Combine(pluginRoot, "current.json");
             InstallReceipt? previous = File.Exists(receiptPath) ? ReadReceipt(receiptPath) : null;
+            // The mutation lock keeps the receipt stable while another process uses the same package.
+            if (reuseIdenticalPackage && previous?.Hash == verified.ContentHash && previous.Version == verified.Definition.Version)
+                return VerifyPayload(Path.Combine(pluginRoot, previous.Hash), previous.Hash);
+            using var session = AcquirePluginLease(id);
             if (previous is not null)
             {
                 VerifyPayload(Path.Combine(pluginRoot, previous.Hash), previous.Hash);
