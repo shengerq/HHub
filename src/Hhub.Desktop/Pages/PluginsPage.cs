@@ -334,7 +334,7 @@ internal sealed class PluginsPage : StackPanel, IDesktopPage
                 string current = errorMessage ?? (PluginProtection.IsBlocked(plugin) ? "防病毒已阻止" : "");
                 status.Visibility = current.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 if (status.Text != current) status.Text = current;
-                var latest = PluginProtection.Latest(id);
+                var latest = PluginProtection.Latest(plugin);
                 string message = latest is null ? "" : $"{latest.Reason} · {latest.Verdict}";
                 if (report.Text != message) report.Text = message;
                 report.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

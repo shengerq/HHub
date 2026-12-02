@@ -24,15 +24,19 @@ internal static class PluginProtection
 
     private static string ReportFile(string id) => id + ".json";
 
-    public static PluginSecurityReport? Latest(string id)
+    public static PluginSecurityReport? Latest(InstalledPackage plugin)
     {
-        try { return new AppStorage(Root).Load<PluginSecurityReport?>(ReportFile(id), null); }
+        try
+        {
+            var report = new AppStorage(Root).Load<PluginSecurityReport?>(ReportFile(plugin.Definition.Id), null);
+            return report?.PackageHash == plugin.PackageHash ? report : null;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         { Trace.WriteLine(error); return null; }
     }
 
     internal static bool IsBlocked(InstalledPackage plugin) =>
-        Latest(plugin.Definition.Id) is { Blocked: true } report && report.PackageHash == plugin.PackageHash;
+        Latest(plugin) is { Blocked: true };
 
     private static string EntryPoint(InstalledPackage plugin) =>
         Path.Combine(plugin.Directory, plugin.Definition.EntryPoint.Replace('/', Path.DirectorySeparatorChar));
@@ -77,7 +81,7 @@ internal static class PluginProtection
         try
         {
             string id = plugin.Definition.Id;
-            if (Latest(id) is { } recent && recent.PackageHash == plugin.PackageHash
+            if (Latest(plugin) is { } recent
                 && DateTimeOffset.UtcNow - recent.CheckedAt < TimeSpan.FromMinutes(5)) return;
             var (verdict, blocked) = await Task.Run(() => Scan(EntryPoint(plugin))).ConfigureAwait(false);
             new AppStorage(Root).Save(ReportFile(id),
