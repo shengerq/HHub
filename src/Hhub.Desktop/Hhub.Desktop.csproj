@@ -12,7 +12,7 @@
     <ApplicationIcon>../Hhub.App/Assets/Hhub.ico</ApplicationIcon>
     <Product>Hhub</Product>
     <AssemblyTitle>Hhub</AssemblyTitle>
-    <Version>0.8.1</Version>
+    <Version>1.0.0</Version>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <Description>Hhub</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -20,7 +20,7 @@
   <ItemGroup>
     <AssemblyMetadata Include="Hhub.ReleasePluginSigner" Value="$(HhubReleasePluginSigner)" Condition="'$(HhubReleasePluginSigner)' != ''" />
     <AssemblyMetadata Include="Hhub.ValidationPluginSigner" Value="$(HhubValidationPluginSigner)" Condition="'$(HhubValidationPluginSigner)' != ''" />
-    <EmbeddedResource Include="../../docs/Release-0.8.1.txt" LogicalName="HHub.ReleaseNotes.txt" />
+    <EmbeddedResource Include="../../docs/Release-1.0.0.txt" LogicalName="HHub.ReleaseNotes.txt" />
     <Compile Include="../Hhub.PluginHost/PluginEntry.cs" Link="PluginEntry.cs" />
     <ProjectReference Include="../Hhub.Core/Hhub.Core.csproj" />
     <ProjectReference Include="../Hhub.PluginUi/Hhub.PluginUi.csproj" />

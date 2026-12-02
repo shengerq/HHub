@@ -3,7 +3,8 @@
     [string]$OutputDirectory,
     [string]$Version,
     [string]$AccentColor,
-    [string]$CompilerPath
+    [string]$CompilerPath,
+    [string]$StarterPackagesDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +75,17 @@ foreach ($required in 'Hhub.exe', 'Hhub.Desktop.dll', 'Assets\Hhub.ico', 'dotnet
     }
 }
 
+$starterDefine = @()
+if ($StarterPackagesDirectory) {
+    $starterFullPath = (Resolve-Path -LiteralPath $StarterPackagesDirectory).ProviderPath
+    foreach ($id in 'hhub.system-monitor', 'hhub.device-discovery', 'hhub.phone-remote') {
+        if (!(Test-Path -LiteralPath (Join-Path $starterFullPath "$id.hhub") -PathType Leaf)) {
+            throw "Missing starter plugin package: $id.hhub"
+        }
+    }
+    $starterDefine += "/DStarterPackagesDir=$starterFullPath"
+}
+
 Add-Type -AssemblyName System.Drawing
 if ($AccentColor -notmatch '^#[0-9A-Fa-f]{6}$') { throw "强调色格式应为 #RRGGBB：$AccentColor" }
 $accentRgb = [Drawing.ColorTranslator]::FromHtml($AccentColor)
@@ -110,7 +122,7 @@ try {
         "/DPlateLightBgr=$plateLightBgr" `
         "/DPageTopBgr=$pageTopBgr" `
         "/DPageTopLightBgr=$pageTopLightBgr" `
-        $installer
+        @starterDefine $installer
     if ($LASTEXITCODE -ne 0) { throw "ISCC 编译失败，退出码 $LASTEXITCODE。" }
 
     $built = Join-Path $outputTemp "HHub-$Version-Setup-x64.exe"

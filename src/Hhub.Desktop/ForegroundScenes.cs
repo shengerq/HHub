@@ -61,10 +61,10 @@ internal sealed class ForegroundScenes : IDisposable
         else Refresh();
     }
 
-    public void Select(string name)
+    public void Select(string name, bool notify = true)
     {
         _preferred = _fallback = _current = name;
-        _display(name);
+        if (notify) _display(name);
     }
 
     internal sealed record RunningApplication(string Executable, string Label);

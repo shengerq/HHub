@@ -117,7 +117,7 @@ internal sealed partial class SystemPage
     private void UpdatePreviewBattery(ConnectedPeripheral device)
     {
         bool live = _deviceBattery.TryGetValue(device.Id, out var battery);
-        var tray = live || Peripherals.ConnectionLabel(device) == "USB" ? default : TrayBattery.Read(device.Id);
+        var tray = live ? default : TrayBattery.Read(device.Id, allowCached: Peripherals.ConnectionLabel(device) != "USB");
         bool charging = live ? battery.Charging : tray.Charging;
         string percent = live ? $"{battery.Percent}%" : tray.Text ?? "";
         string text = TrayBattery.FormatReading(percent, charging);

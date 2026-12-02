@@ -66,6 +66,8 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
     private string _currentSceneName = SceneCatalog.DefaultScene;
     private readonly SceneCatalog _scenes = new();
     private readonly ForegroundScenes _foregroundScenes;
+    private readonly FileSystemWatcher? _remoteSceneWatcher;
+    private Guid _lastRemoteScene;
     private readonly SceneDeviceConfigurations _sceneConfigurations;
     private CancellationTokenSource? _sceneActivation;
     private string? _sceneStatus;
@@ -159,7 +161,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
                 {
                     if (settings.SelectedIndex == 0) ShowPage(3, showUpdates: true);
                     else settings.SelectedIndex = 0;
-                    await _updates.DownloadAsync(offer);
+                    await _updates.DownloadAsync(offer, install: HostInstallation.IsInstalled);
                 }
             }
         };
@@ -262,6 +264,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         else navigation.SelectedIndex = initialPage;
         SetSidebarCollapsed(_sidebarCollapsed, save: false);
         _foregroundScenes.SetEnabled(_automaticScenes);
+        _remoteSceneWatcher = WatchRemoteScenes();
         _ = LoadSceneRulesAsync();
         var shortcutsLoaded = LoadPluginShortcutsAsync(shortcuts);
         if (resume is { Route.Kind.Length: > 0 }) _ = RestoreChildAsync(resume, shortcuts, shortcutsLoaded);
@@ -304,6 +307,7 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
             SaveNavigation();
             _windowLifetime.Cancel();
             _foregroundScenes.Dispose();
+            _remoteSceneWatcher?.Dispose();
             _sceneActivation?.Cancel();
             RemoveCurrentPage();
             _inventory.Dispose();
@@ -685,6 +689,42 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
             or InvalidDataException) { System.Diagnostics.Trace.WriteLine(error); }
     }
 
+    private FileSystemWatcher? WatchRemoteScenes()
+    {
+        try
+        {
+            Directory.CreateDirectory(PluginPreferences.Root);
+            var watcher = new FileSystemWatcher(PluginPreferences.Root, SceneCatalog.RemoteSelectionFile)
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite
+            };
+            watcher.Created += (_, _) => DispatcherQueue.TryEnqueue(SyncRemoteScene);
+            watcher.Changed += (_, _) => DispatcherQueue.TryEnqueue(SyncRemoteScene);
+            watcher.Renamed += (_, _) => DispatcherQueue.TryEnqueue(SyncRemoteScene);
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Trace.WriteLine(error); return null; }
+    }
+
+    private void SyncRemoteScene()
+    {
+        if (_closing) return;
+        try
+        {
+            var selection = _scenes.ReadRemoteSelection();
+            if (selection is null || _lastRemoteScene == selection.Id || _scenes.ReadCurrent() != selection.Name) return;
+            _lastRemoteScene = selection.Id;
+            _sceneActivation?.Cancel();
+            _foregroundScenes.Select(selection.Name, notify: false);
+            _currentSceneName = selection.Name;
+            SetSceneStatus(selection.Applied ? "已从手机切换场景。" : "已从手机切换场景，部分设备配置未应用。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { System.Diagnostics.Trace.WriteLine(error); }
+    }
+
     private void UpdateSceneRules(IReadOnlyList<ScenePreview> scenes, string? select = null)
     {
         _sceneRevision++;
@@ -738,21 +778,10 @@ internal sealed partial class DesktopWindow : Window, ISettingsHost
         {
             CancellationToken token = activation.Token;
             SetSceneStatus($"正在应用「{scene}」的设备配置…");
-            var failed = new List<string>();
             try
             {
-                foreach (var (target, binding) in configurations)
-                {
-                    token.ThrowIfCancellationRequested();
-                    try { await _sceneConfigurations.ApplyAsync(target, binding, token); }
-                    catch (Exception error) when (SceneDeviceConfigurations.IsDeviceError(error))
-                    {
-                        System.Diagnostics.Trace.WriteLine(error);
-                        failed.Add(binding.DeviceName);
-                    }
-                }
-                token.ThrowIfCancellationRequested();
-                SetSceneStatus(failed.Count == 0 ? $"已应用「{scene}」的设备配置"
+                var failed = await _sceneConfigurations.ApplyAllAsync(configurations, token);
+                SetSceneStatus(failed.Length == 0 ? $"已应用「{scene}」的设备配置"
                     : $"「{scene}」未能应用以下设备的配置：{string.Join("、", failed)}。确认设备已连接并唤醒后，可重新应用。");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }

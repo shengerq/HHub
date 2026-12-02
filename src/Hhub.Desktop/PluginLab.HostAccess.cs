@@ -88,6 +88,8 @@ internal sealed partial class PluginLab
     private async Task<object> DispatchAccessAsync(AccessRequest request, CancellationToken token)
     {
         if (request.Action == "state.read") return await ReadRemoteHomeAsync(request.Monitor, token).ConfigureAwait(false);
+        if (request.Action == "scene.select" && request.Target is { Length: > 0 and <= 120 } sceneName)
+            return await SelectRemoteSceneAsync(sceneName, token).ConfigureAwait(false);
         if (request.Action is not ("device.read" or "device.set" or "device.artwork") || request.PluginId is not { } id || !PluginApi.ValidId(id))
             throw new PluginRejectedException("host.request-invalid");
 
@@ -171,7 +173,7 @@ internal sealed partial class PluginLab
     {
         var catalog = new SceneCatalog();
         var scenes = await catalog.LoadAsync(token).ConfigureAwait(false);
-        string? currentScene = catalog.ReadCurrent();
+        string? currentScene = catalog.ReadCurrent() ?? scenes.FirstOrDefault()?.Name;
         var (_, installed) = await DiscoverManifestsAsync().WaitAsync(token).ConfigureAwait(false);
         var plugins = installed.Select(plugin => new
         {
@@ -188,11 +190,15 @@ internal sealed partial class PluginLab
         if (monitor) await Task.WhenAll(ReadMonitorAsync(), ReadDevicesAsync()).ConfigureAwait(false);
         return new
         {
-            currentScene, scenes = scenes.Select(scene => new { id = scene.Name, name = scene.Name }), canSelectScene = false,
-            metrics, disks, devices = devices.Select(device => new
+            currentScene, scenes = scenes.Select(scene => new { id = scene.Name, name = scene.Name }), canSelectScene = scenes.Count > 0,
+            metrics, disks, devices = devices.Select(device =>
             {
-                device.Id, device.Name, device.Category, connection = Peripherals.ConnectionLabel(device), pluginId = device.DeviceProvider,
-                artwork = device.Artwork is not null
+                var power = TrayBattery.Read(device.Id, allowCached: false);
+                return new
+                {
+                    device.Id, device.Name, device.Category, connection = Peripherals.ConnectionLabel(device), pluginId = device.DeviceProvider,
+                    artwork = device.Artwork is not null, battery = power.Percent, charging = power.Charging
+                };
             }),
             monitorMessage, devicesMessage, plugins,
             sceneConfigurations = scenes.Find(scene => scene.Name == currentScene)?.DeviceConfigurations?.Values
@@ -228,6 +234,19 @@ internal sealed partial class PluginLab
             catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
             { Trace.WriteLine(error); devicesMessage = "无法读取外设"; devices = ManagedDevices.Apply([]); }
         }
+    }
+
+    private async Task<object> SelectRemoteSceneAsync(string name, CancellationToken token)
+    {
+        var catalog = new SceneCatalog();
+        var scenes = await catalog.LoadAsync(token).ConfigureAwait(false);
+        var scene = scenes.FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal))
+            ?? throw new PluginRejectedException("scene.not-found");
+        string[] failures = scene.DeviceConfigurations is { Count: > 0 } bindings
+            ? await new SceneDeviceConfigurations(this).ApplyAllAsync(bindings, token).ConfigureAwait(false) : [];
+        token.ThrowIfCancellationRequested();
+        catalog.SetRemoteSelection(scene.Name, failures.Length == 0);
+        return new { currentScene = scene.Name, applied = failures.Length == 0, failures };
     }
 
     private async Task<ConnectedPeripheral[]> ResolveRemoteDevicesAsync(ConnectedPeripheral[] detected, InstalledPackage[] installed, CancellationToken token)

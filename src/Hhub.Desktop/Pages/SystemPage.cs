@@ -519,7 +519,7 @@ internal sealed partial class SystemPage : Grid, IDesktopPage
     private void RefreshBattery(ListBoxItem item, Grid row, ConnectedPeripheral device)
     {
         bool live = _deviceBattery.TryGetValue(device.Id, out var reading);
-        var tray = live || Peripherals.ConnectionLabel(device) == "USB" ? default : TrayBattery.Read(device.Id);
+        var tray = live ? default : TrayBattery.Read(device.Id, allowCached: Peripherals.ConnectionLabel(device) != "USB");
         bool charging = live ? reading.Charging : tray.Charging;
         string percent = live ? $"{reading.Percent}%" : tray.Text ?? "";
         if (row.Children[^1] is StackPanel indicators)

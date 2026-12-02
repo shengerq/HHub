@@ -136,6 +136,23 @@ internal sealed class SceneDeviceConfigurations(PluginLab? lab)
             (session, values) => ApplyAsync(store, plugin, session, target, binding.Configuration, values), token);
     }
 
+    public async Task<string[]> ApplyAllAsync(IReadOnlyDictionary<string, SceneDeviceBinding> configurations, CancellationToken token)
+    {
+        var failures = new List<string>();
+        foreach (var (target, binding) in configurations)
+        {
+            token.ThrowIfCancellationRequested();
+            try { await ApplyAsync(target, binding, token); }
+            catch (Exception error) when (IsDeviceError(error))
+            {
+                Trace.WriteLine(error);
+                failures.Add(binding.DeviceName);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return failures.ToArray();
+    }
+
     internal static async Task<IReadOnlyDictionary<string, JsonElement>> ApplyAsync(PluginStore store, InstalledPackage plugin,
         IPluginSession session, string target, SceneConfiguration configuration, IReadOnlyDictionary<string, JsonElement> values)
     {

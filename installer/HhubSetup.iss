@@ -84,6 +84,11 @@ Name: "autostart"; Description: "开机自动启动"; Flags: unchecked
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef StarterPackagesDir
+Source: "{#StarterPackagesDir}\hhub.system-monitor.hhub"; DestDir: "{app}\starter-plugins"; Flags: ignoreversion deleteafterinstall
+Source: "{#StarterPackagesDir}\hhub.device-discovery.hhub"; DestDir: "{app}\starter-plugins"; Flags: ignoreversion deleteafterinstall
+Source: "{#StarterPackagesDir}\hhub.phone-remote.hhub"; DestDir: "{app}\starter-plugins"; Flags: ignoreversion deleteafterinstall
+#endif
 Source: "{#ArtworkDir}\light-*.bmp"; Flags: dontcopy
 Source: "{#ArtworkDir}\dark-*.bmp"; Flags: dontcopy
 
@@ -122,16 +127,16 @@ var
   AreaColor, PageTopColor, TextColor, LinkColor, HintColor, PlateColor: LongWord;
   WelcomeBack, FinishedBack, ProgressBack: TBitmapImage;
   InstallButton, FinishButton, ChevronImage, BrowseImage, CloseImage: TBitmapButton;
-  MonitorCheckImage, DiscoveryCheckImage, DriverCheckImage: TBitmapButton;
+  MonitorCheckImage, DiscoveryCheckImage, RemoteCheckImage: TBitmapButton;
   DesktopCheckImage, StartMenuCheckImage, AutoStartCheckImage: TBitmapButton;
   OptionsToggle: TNewStaticText;
-  MonitorLabel, DiscoveryLabel, DriverLabel: TNewStaticText;
+  MonitorLabel, DiscoveryLabel, RemoteLabel: TNewStaticText;
   DesktopLabel, StartMenuLabel, AutoStartLabel: TNewStaticText;
   PathEdit: TNewEdit;
   PreparingCancel: TNewButton;
   PhaseLabel, PercentLabel: TNewStaticText;
   OptionsExpanded: Boolean;
-  WantMonitor, WantDiscovery, WantDriver: Boolean;
+  WantMonitor, WantDiscovery, WantRemote: Boolean;
   WantDesktop, WantStartMenu, WantAutoStart: Boolean;
   SlideIndex, SlideTicks, ProgressPercent: Integer;
   ProgressTimer: LongWord;
@@ -268,8 +273,8 @@ begin
   else LoadButtonPicture(MonitorCheckImage, Pic('check-off.bmp'));
   if WantDiscovery then LoadButtonPicture(DiscoveryCheckImage, Pic('check-on.bmp'))
   else LoadButtonPicture(DiscoveryCheckImage, Pic('check-off.bmp'));
-  if WantDriver then LoadButtonPicture(DriverCheckImage, Pic('check-on.bmp'))
-  else LoadButtonPicture(DriverCheckImage, Pic('check-off.bmp'));
+  if WantRemote then LoadButtonPicture(RemoteCheckImage, Pic('check-on.bmp'))
+  else LoadButtonPicture(RemoteCheckImage, Pic('check-off.bmp'));
   if WantDesktop then LoadButtonPicture(DesktopCheckImage, Pic('check-on.bmp'))
   else LoadButtonPicture(DesktopCheckImage, Pic('check-off.bmp'));
   if WantStartMenu then LoadButtonPicture(StartMenuCheckImage, Pic('check-on.bmp'))
@@ -286,8 +291,8 @@ begin
   MonitorLabel.Visible := Show;
   DiscoveryCheckImage.Visible := Show;
   DiscoveryLabel.Visible := Show;
-  DriverCheckImage.Visible := Show;
-  DriverLabel.Visible := Show;
+  RemoteCheckImage.Visible := Show;
+  RemoteLabel.Visible := Show;
   DesktopCheckImage.Visible := Show;
   DesktopLabel.Visible := Show;
   StartMenuCheckImage.Visible := Show;
@@ -321,8 +326,8 @@ begin
     DiscoveryLabel.SetBounds(ScaleX(50), ScaleY(450), ScaleX(300), ScaleY(24));
     StartMenuCheckImage.SetBounds(ScaleX(400), ScaleY(451), ScaleX(22), ScaleY(22));
     StartMenuLabel.SetBounds(ScaleX(426), ScaleY(450), ScaleX(320), ScaleY(24));
-    DriverCheckImage.SetBounds(ScaleX(24), ScaleY(477), ScaleX(22), ScaleY(22));
-    DriverLabel.SetBounds(ScaleX(50), ScaleY(476), ScaleX(300), ScaleY(24));
+    RemoteCheckImage.SetBounds(ScaleX(24), ScaleY(477), ScaleX(22), ScaleY(22));
+    RemoteLabel.SetBounds(ScaleX(50), ScaleY(476), ScaleX(300), ScaleY(24));
     AutoStartCheckImage.SetBounds(ScaleX(400), ScaleY(477), ScaleX(22), ScaleY(22));
     AutoStartLabel.SetBounds(ScaleX(426), ScaleY(476), ScaleX(320), ScaleY(24));
   end;
@@ -437,9 +442,9 @@ begin
   UpdateChecks;
 end;
 
-procedure ToggleDriver(Sender: TObject);
+procedure ToggleRemote(Sender: TObject);
 begin
-  WantDriver := not WantDriver;
+  WantRemote := not WantRemote;
   UpdateChecks;
 end;
 
@@ -589,14 +594,14 @@ begin
   DiscoveryLabel := ThemedLabel(WizardForm.WelcomePage, '设备外设发现', 0, 22, 10, TextColor);
   DiscoveryLabel.OnClick := @ToggleDiscovery;
 
-  DriverCheckImage := TBitmapButton.Create(WizardForm);
-  DriverCheckImage.Parent := WizardForm.WelcomePage;
-  DriverCheckImage.Stretch := True;
-  DriverCheckImage.Cursor := crHand;
-  DriverCheckImage.Caption := '安装 PawnIO 硬件传感器驱动';
-  DriverCheckImage.OnClick := @ToggleDriver;
-  DriverLabel := ThemedLabel(WizardForm.WelcomePage, 'PawnIO 驱动', 0, 22, 10, TextColor);
-  DriverLabel.OnClick := @ToggleDriver;
+  RemoteCheckImage := TBitmapButton.Create(WizardForm);
+  RemoteCheckImage.Parent := WizardForm.WelcomePage;
+  RemoteCheckImage.Stretch := True;
+  RemoteCheckImage.Cursor := crHand;
+  RemoteCheckImage.Caption := '安装手机远控';
+  RemoteCheckImage.OnClick := @ToggleRemote;
+  RemoteLabel := ThemedLabel(WizardForm.WelcomePage, '手机远控', 0, 22, 10, TextColor);
+  RemoteLabel.OnClick := @ToggleRemote;
 
   OptionsToggle := ThemedLabel(WizardForm.WelcomePage, '自定义选项', 0, 24, 10, HintColor);
   OptionsToggle.Alignment := taRightJustify;
@@ -699,7 +704,7 @@ begin
   ChevronImage.TabStop := False;
   MonitorCheckImage.TabStop := False;
   DiscoveryCheckImage.TabStop := False;
-  DriverCheckImage.TabStop := False;
+  RemoteCheckImage.TabStop := False;
   DesktopCheckImage.TabStop := False;
   StartMenuCheckImage.TabStop := False;
   AutoStartCheckImage.TabStop := False;
@@ -707,7 +712,7 @@ begin
   OptionsExpanded := False;
   WantMonitor := True;
   WantDiscovery := True;
-  WantDriver := True;
+  WantRemote := True;
   WantDesktop := True;
   WantStartMenu := True;
   WantAutoStart := False;
@@ -844,6 +849,8 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Components, ComponentsPath: String;
+  SavedComponents: AnsiString;
+  StarterExitCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -856,14 +863,37 @@ begin
     if not SaveStringToFile(ExpandConstant('{app}\hhub-installed.marker'), 'HHub', False) then
       RaiseException('无法写入安装标记。请检查安装目录权限。');
     ComponentsPath := ExpandConstant('{app}\hhub-components.txt');
-    if (not WizardSilent) or (not FileExists(ComponentsPath)) then
+    if WizardSilent then
     begin
-      Components := '';
-      if WantMonitor then Components := Components + 'monitor=1' + #13#10;
-      if WantDiscovery then Components := Components + 'discovery=1' + #13#10;
-      if WantDriver then Components := Components + 'driver=1' + #13#10;
-      SaveStringToFile(ComponentsPath, Components, False);
+      if LoadStringFromFile(ComponentsPath, SavedComponents) and
+        (Pos('starter=1', String(SavedComponents)) > 0) then
+      begin
+        WantMonitor := Pos('monitor=1', String(SavedComponents)) > 0;
+        WantDiscovery := Pos('discovery=1', String(SavedComponents)) > 0;
+        WantRemote := Pos('phone=1', String(SavedComponents)) > 0;
+      end
+      else
+      begin
+        WantMonitor := True;
+        WantDiscovery := True;
+        WantRemote := True;
+      end;
     end;
+    Components := 'starter=1' + #13#10;
+    if WantMonitor then Components := Components + 'monitor=1' + #13#10;
+    if WantDiscovery then Components := Components + 'discovery=1' + #13#10;
+    if WantRemote then Components := Components + 'phone=1' + #13#10;
+    if not SaveStringToFile(ComponentsPath, Components, False) then
+      RaiseException('无法保存组件选项。请检查安装目录权限。');
+#ifdef StarterPackagesDir
+    if (not Exec(ExpandConstant('{app}\Hhub.exe'), '--install-starter-plugins', ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, StarterExitCode)) or (StarterExitCode <> 0) then
+    begin
+      Log(Format('Starter plug-ins could not all be installed (exit %d).', [StarterExitCode]));
+      if not WizardSilent then
+        MsgBox('部分组件未能安装。可在 HHub 的「插件 → 库」中安装对应插件。', mbInformation, MB_OK);
+    end;
+#endif
     CreateShortcuts;
   end;
 end;

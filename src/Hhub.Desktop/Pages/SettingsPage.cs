@@ -566,7 +566,7 @@ internal sealed class SettingsPage : StackPanel, IDesktopPage
             {
                 if (await ShowUpdateNotesAsync(XamlRoot, HostReleaseFeed.CurrentVersion, offer.Tag,
                     offer.Changes ?? [new(offer.Tag, offer.Notes)]) == ContentDialogResult.Primary)
-                    await _hostUpdates.DownloadAsync(offer);
+                    await _hostUpdates.DownloadAsync(offer, install: HostInstallation.IsInstalled);
             }
             else
                 await ShowNotesDialogAsync(XamlRoot, "更新日志", Paragraph(HostReleaseFeed.ReadCurrentNotes()));

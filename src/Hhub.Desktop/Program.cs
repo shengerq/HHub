@@ -13,6 +13,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] arguments)
     {
+        if (arguments is ["--install-starter-plugins"])
+            return StarterPlugins.InstallAsync().GetAwaiter().GetResult();
         if (HostInstallation.UsesUnifiedExecutable && arguments is [var entry, ..] &&
             Path.IsPathFullyQualified(entry) && entry.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             return PluginEntry.RunAsync(arguments).GetAwaiter().GetResult();

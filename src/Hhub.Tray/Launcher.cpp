@@ -103,7 +103,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     const std::wstring first = argc > 1 ? argv[1] : L"";
     if (first == L"--tray-battery")
         result = RunBattery(argc, argv);
-    else if (first == L"--from-tray" || first == L"--tray-services"
+    else if (first == L"--from-tray" || first == L"--tray-services" || first == L"--install-starter-plugins"
         || (first.size() > 4 && AbsolutePath(first) && _wcsicmp(first.c_str() + first.size() - 4, L".dll") == 0))
         result = RunManaged(argc, argv);
     else

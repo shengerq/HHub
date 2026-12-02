@@ -20,6 +20,8 @@ internal sealed class SceneCatalog
     private readonly string _path = Path.Combine(
         PluginPreferences.Root, "scenes.json");
     private const string CurrentFile = "current-scene.json";
+    internal const string RemoteSelectionFile = "remote-scene-selection.json";
+    internal sealed record RemoteSelection(Guid Id, string Name, bool Applied);
 
     public static bool IsSampleApplication(string application) =>
         application is "虚拟浏览器" or "虚拟游戏" or "虚拟音乐播放器";
@@ -35,6 +37,15 @@ internal sealed class SceneCatalog
     }
 
     public void SetCurrent(string name) => new Hhub.Core.AppStorage(PluginPreferences.Root).Save(CurrentFile, name);
+
+    public void SetRemoteSelection(string name, bool applied)
+    {
+        SetCurrent(name);
+        new AppStorage(PluginPreferences.Root).Save(RemoteSelectionFile, new RemoteSelection(Guid.NewGuid(), name, applied));
+    }
+
+    public RemoteSelection? ReadRemoteSelection() =>
+        new AppStorage(PluginPreferences.Root).Load<RemoteSelection?>(RemoteSelectionFile, null);
 
     public async Task<List<ScenePreview>> LoadAsync(CancellationToken cancellationToken)
     {

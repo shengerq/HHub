@@ -145,7 +145,7 @@ internal sealed class HostUpdates : IDisposable
         Changed?.Invoke();
     }
 
-    public async Task DownloadAsync(HostReleaseFeed.Release release, string? directory = null)
+    public async Task DownloadAsync(HostReleaseFeed.Release release, string? directory = null, bool install = false)
     {
         if (Downloading || release != Offer) return;
         using var download = new CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -163,6 +163,21 @@ internal sealed class HostUpdates : IDisposable
                 target = Path.Combine(directory, $"{name} ({number}){extension}");
             await HostReleaseFeed.DownloadAsync(release, target, download.Token);
             DownloadStatus = $"下载完成，已校验并保存为 {Path.GetFileName(target)}";
+            if (install && release.Installer)
+            {
+                try
+                {
+                    using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target)
+                    {
+                        UseShellExecute = true
+                    });
+                    DownloadStatus = "更新安装程序已启动。";
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    DownloadStatus = $"未启动安装。可从下载目录打开 {Path.GetFileName(target)}。";
+                }
+            }
         }
         catch (InvalidDataException) { DownloadStatus = "下载包校验失败，请重试。"; }
         catch (OperationCanceledException) { DownloadStatus = "下载已取消或超时。"; }

@@ -138,7 +138,7 @@ internal sealed partial class ScenesPage : Grid, IDesktopPage
     private void ShowBattery(string id, TextBlock label)
     {
         bool hasReading = _battery.TryGetValue(id, out var battery);
-        var tray = hasReading ? default : TrayBattery.Read(id);
+        var tray = hasReading ? default : TrayBattery.Read(id, allowCached: label.Tag is not "USB");
         bool charging = hasReading ? battery.Charging : tray.Charging;
         string percent = hasReading ? $"{battery.Percent}%" : tray.Text ?? "";
         string text = TrayBattery.FormatReading(percent, charging);
@@ -622,10 +622,11 @@ internal sealed partial class ScenesPage : Grid, IDesktopPage
             TextWrapping = TextWrapping.NoWrap
         });
         var details = Peripherals.DeviceConnectionDetails(device);
-        if (Peripherals.ConnectionLabel(device) == "2.4G")
+        string connection = Peripherals.ConnectionLabel(device);
+        if (connection == "2.4G" || connection == "USB" && device.HasDevicePlugin)
         {
             var battery = new TextBlock { Style = (Style)Application.Current.Resources["DashboardDetailStyle"],
-                Visibility = Visibility.Collapsed };
+                Visibility = Visibility.Collapsed, Tag = connection };
             _batteryLabels[device.Id] = battery;
             details.Children.Add(battery);
             ShowBattery(device.Id, battery);
